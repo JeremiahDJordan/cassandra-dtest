@@ -215,7 +215,7 @@ class TestDiskBalance(Tester):
         """
         self._disk_balance_after_boundary_change_test(self.LCS_COMPACTION_OPTS)
 
-    @since('5.0')
+    @since('4.0')
     def test_disk_balance_after_boundary_change_ucs(self):
         """
         @jira_ticket CASSANDRA-13948
@@ -298,7 +298,7 @@ class TestDiskBalance(Tester):
         """
         self._disk_balance_after_joining_ring_test(self.LCS_COMPACTION_OPTS)
 
-    @since('5.0')
+    @since('4.0')
     def test_disk_balance_after_joining_ring_ucs(self):
         """
         @jira_ticket CASSANDRA-13948

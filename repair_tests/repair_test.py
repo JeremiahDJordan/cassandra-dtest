@@ -1195,7 +1195,7 @@ class TestRepair(BaseRepairTest):
     def test_wide_row_repair_lcs(self):
         self._test_wide_row_repair('LeveledCompactionStrategy')
 
-    @since('5.0')
+    @since('4.0')
     def test_wide_row_repair_ucs(self):
         self._test_wide_row_repair('UnifiedCompactionStrategy')
 
@@ -1255,7 +1255,7 @@ class TestRepair(BaseRepairTest):
         cluster = self.cluster
         logger.debug("Starting cluster..")
         cluster.populate(nodes).start(wait_for_binary_proto=True)
-        
+
         node1 = self.cluster.nodelist()[0]
         session = self.patient_cql_connection(node1)
         create_ks(session, 'ks', rf=rf)

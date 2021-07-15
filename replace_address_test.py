@@ -647,7 +647,7 @@ class TestReplaceAddress(BaseReplaceAddressTest):
     def test_multi_dc_replace_with_rf1_stcs(self):
         self._test_multi_dc_replace_with_rf1('SizeTieredCompactionStrategy')
 
-    @since("5.0")
+    @since("4.0")
     def test_multi_dc_replace_with_rf1_ucs(self):
         self._test_multi_dc_replace_with_rf1('UnifiedCompactionStrategy')
 

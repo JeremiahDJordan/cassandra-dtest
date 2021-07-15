@@ -57,7 +57,7 @@ class TestSchema(Tester):
     def test_table_alteration_stcs(self):
         self._test_table_alteration("{'class': 'SizeTieredCompactionStrategy', 'min_threshold': 1024, 'max_threshold': 1024 }")
 
-    @since("5.0")
+    @since("4.0")
     def test_table_alteration_ucs(self):
         self._test_table_alteration("{'class': 'UnifiedCompactionStrategy'}")
 
