@@ -124,7 +124,9 @@ class TestCounters(Tester):
         # forwarded mutation can consequently fail with UnavailableException, reported to the client as a
         # WriteFailure. That failure is expected during this startup window, as is its ERROR log on node 2.
         self.fixture_dtest_setup.ignore_log_patterns = list(self.fixture_dtest_setup.ignore_log_patterns) + [
-            r'.*CounterMutationStage.*Uncaught exception on thread.*'
+            # the uncaught-exception log line reads "Uncaught exception on thread" or "Exception in thread"
+            # depending on the Cassandra version
+            r'.*CounterMutationStage.*(Uncaught exception on thread|Exception in thread).*'
         ]
 
         nb_attempts = 50000
