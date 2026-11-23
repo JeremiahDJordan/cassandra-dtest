@@ -362,7 +362,9 @@ class TestSecondaryIndexes(Tester):
 
         session = self.patient_cql_connection(node)
         create_ks(session, 'k', 1)
-        session.execute("CREATE TABLE k.t (k int PRIMARY KEY, v int)")
+        # compaction is disabled so that only flushes and index builds change the index files the test compares
+        session.execute("CREATE TABLE k.t (k int PRIMARY KEY, v int) "
+                        "WITH compaction = {'class': 'SizeTieredCompactionStrategy', 'enabled': 'false'}")
         session.execute("CREATE INDEX idx ON k.t(v)")
         session.execute("INSERT INTO k.t(k, v) VALUES (0, 1)")
         session.execute("INSERT INTO k.t(k, v) VALUES (2, 3)")
@@ -374,7 +376,9 @@ class TestSecondaryIndexes(Tester):
         session.execute("INSERT INTO k.t(k, v) VALUES (1, 1)")
         assert_all(session, "SELECT k FROM k.t WHERE v = 1", [[0], [1]], ignore_order=True)
 
-        # Simulate a failing index rebuild
+        # Simulate a failing index rebuild. The rebuild may flush the table before it starts, which also flushes the
+        # index table, so flush first to compare only what the rebuild itself writes.
+        node.flush()
         before_files = self._index_sstables_files(node, 'k', 't', 'idx')
         mark = node.mark_log()
         node.byteman_submit([mk_bman_path('index_build_failure.btm')])
@@ -400,13 +404,14 @@ class TestSecondaryIndexes(Tester):
             assert_all(session, "SELECT k FROM k.t WHERE v = 1", [[0], [1], [2]], ignore_order=True)
 
         # Restart the node to trigger the scheduled index rebuild
-        before_files = after_files
         node.nodetool('drain')
+        before_files = self._index_sstables_files(node, 'k', 't', 'idx')
         node.stop()
         mark = node.mark_log()
         cluster.start()
         session = self.patient_cql_connection(node)
         session.execute("USE k")
+        block_until_index_is_built(node, session, 'k', 't', 'idx')
         after_files = self._index_sstables_files(node, 'k', 't', 'idx')
 
         # Verify that the index is rebuilt, marked as built, and it still can answer queries and accept writes
@@ -418,7 +423,8 @@ class TestSecondaryIndexes(Tester):
         assert_all(session, "SELECT k FROM k.t WHERE v = 1", [[0], [1], [2], [3]], ignore_order=True)
 
         # Simulate another failing index rebuild
-        before_files = after_files
+        node.flush()
+        before_files = self._index_sstables_files(node, 'k', 't', 'idx')
         mark = node.mark_log()
         node.byteman_submit([mk_bman_path('index_build_failure.btm')])
         with pytest.raises(Exception):
@@ -441,7 +447,8 @@ class TestSecondaryIndexes(Tester):
             assert_all(session, "SELECT k FROM k.t WHERE v = 1", [[0], [1], [2], [3], [4]], ignore_order=True)
 
         # Successfully rebuild the index
-        before_files = after_files
+        node.flush()
+        before_files = self._index_sstables_files(node, 'k', 't', 'idx')
         node.nodetool("rebuild_index k t idx")
         cluster.wait_for_compactions()
         after_files = self._index_sstables_files(node, 'k', 't', 'idx')
