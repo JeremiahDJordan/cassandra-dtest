@@ -731,6 +731,10 @@ class TestReplaceAddress(BaseReplaceAddressTest):
         node1, node2 = self.cluster.nodelist()
         node2.stop(wait_other_notice=False)
 
+        if self.cluster.version() >= LooseVersion('6.0'):
+            self._revive_endpoint_with_cluster_metadata(node1, node2)
+            return
+
         gen = self._get_endpoint_generation(node1, node2)
         logger.debug("node2 generation:{}".format(gen))
 
@@ -785,6 +789,43 @@ class TestReplaceAddress(BaseReplaceAddressTest):
 
         nodetool_stderr = node1.nodetool("sjk mx -b org.apache.cassandra.net:type=Gossiper -mc -op reviveEndpoint -a {}".format(node2.address())).stderr
         assert "Cannot revive endpoint /127.0.0.2:7000: not in a (silent) shutdown state: NORMAL" in nodetool_stderr
+
+    def _revive_endpoint_with_cluster_metadata(self, node1, node2):
+        """
+        From 6.0 an assassination leaves the node LEFT in the cluster metadata, which gossip can't bring back: hibernate
+        and revive work on the stopped node before its assassination (and revive is refused once it's NORMAL), and are
+        refused after it.
+        """
+        gen = self._get_endpoint_generation(node1, node2)
+        for op, expected in [("unsafeSetEndpointState -a {} -a hibernate", "hibernate"),
+                             ("reviveEndpoint -a {}", "NORMAL")]:
+            logger.debug("{} node2".format(op))
+            self._gossiper_operation(node1, op.format(node2.address()))
+            status = self._get_endpoint_status(node1, node2)
+            assert expected == status, "Expecting node2 to have Gossip status {}, but is {}".format(expected, status)
+            new_gen = self._get_endpoint_generation(node1, node2)
+            assert new_gen > gen, "{} should have increased the Gossip generation".format(op)
+            gen = new_gen
+
+        stderr = self._gossiper_operation(node1, "reviveEndpoint -a {}".format(node2.address())).stderr
+        assert "Cannot revive endpoint /127.0.0.2:7000: not in a (silent) shutdown state: NORMAL" in stderr
+
+        logger.debug("assassinate node2")
+        node1.nodetool("assassinate {}".format(node2.address()))
+        session = self.patient_cql_connection(node1)
+        states = {row.broadcast_address: row.state
+                  for row in session.execute("SELECT broadcast_address, state FROM system_views.cluster_metadata_directory")}
+        assert "LEFT" == states[node2.address()], "Expecting node2 to be LEFT in the cluster metadata, but is {}".format(states)
+
+        for op in ["reviveEndpoint -a {}", "unsafeSetEndpointState -a {} -a hibernate"]:
+            stderr = self._gossiper_operation(node1, op.format(node2.address())).stderr
+            assert "left the cluster metadata" in stderr, "Expecting {} to be refused, got: {}".format(op, stderr)
+
+    def _gossiper_operation(self, node, operation):
+        result = node.nodetool("sjk mx -b org.apache.cassandra.net:type=Gossiper -mc -op {}".format(operation))
+        logger.debug("  stdout:{}".format(result.stdout))
+        logger.debug("  stderr:{}".format(result.stderr))
+        return result
 
     def _get_endpoint_generation(self, node, target):
         (out, _, _) = node.nodetool("sjk mx -b org.apache.cassandra.net:type=FailureDetector -mc -op getEndpointState -a {}".format(target.address()))
