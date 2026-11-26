@@ -398,12 +398,12 @@ class DTestSetup(object):
                      or os.environ.get('TEST_STORAGE_COMPATIBILITY_MODE') == 'HCD_1'))
 
     def is_cc5(self):
-        """ Is this CC5
+        """ Is this CC5 or later
 
-        If there are nodes in the cluster, the first node is converged core and version 5.0.
+        If there are nodes in the cluster, the first node is converged core and version 5.0 or later.
         """
         return (0 < len(self.cluster.nodelist()) and self.cluster.nodelist()[0].is_converged_core()
-                and self.cluster.version() >= LooseVersion('5.0') and self.cluster.version() < LooseVersion('6.0'))
+                and self.cluster.version() >= LooseVersion('5.0'))
 
 
     def cleanup_last_test_dir(self):
