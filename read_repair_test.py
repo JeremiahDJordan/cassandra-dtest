@@ -38,7 +38,7 @@ def byteman_validate(node, script, verbose=False, opts=None):
         os.path.join(cdir, 'build', '*'),
     ]
 
-    pattern = re.compile(r'accord-core-[0-9]+\.[0-9]+(\.[0-9]+)?(-(alpha|beta|rc)[0-9]+)?(-SNAPSHOT)?\.jar$')
+    pattern = re.compile(r'accord-core-[0-9]+(\.[0-9]+)+(-(alpha|beta|rc)[0-9]+)?(-SNAPSHOT)?\.jar$')
 
     if os.path.exists(os.path.join(cdir, 'modules', 'accord')):
         candidates = glob.glob(os.path.join(cdir, 'modules', 'accord', 'accord-core', 'build', 'libs', 'accord-core-*.jar'))
