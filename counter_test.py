@@ -125,8 +125,10 @@ class TestCounters(Tester):
         # WriteFailure. That failure is expected during this startup window, as is its ERROR log on node 2.
         self.fixture_dtest_setup.ignore_log_patterns = list(self.fixture_dtest_setup.ignore_log_patterns) + [
             # the uncaught-exception log line reads "Uncaught exception on thread" or "Exception in thread"
-            # depending on the Cassandra version
-            r'.*CounterMutationStage.*(Uncaught exception on thread|Exception in thread).*'
+            # depending on the Cassandra version, and names the CounterMutationStage thread or, on 6.0, a shared
+            # pool worker
+            r'.*CounterMutationStage.*(Uncaught exception on thread|Exception in thread).*',
+            r'Exception in thread Thread\[SharedPool-Worker-[0-9]+.*UnavailableException.*CounterMutationVerbHandler'
         ]
 
         nb_attempts = 50000
