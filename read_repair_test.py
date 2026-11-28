@@ -104,7 +104,7 @@ class TestReadRepair(Tester):
                 snitch_file.write("rack=rack1" + os.linesep)
                 snitch_file.write("prefer_local=true" + os.linesep)
 
-        cluster.start()
+        cluster.start(jvm_args=['-Dcassandra.cluster_version_provider.min_stable_duration_ms=0'])
 
     @since('3.0')
     @ported_to_in_jvm('4.0')
