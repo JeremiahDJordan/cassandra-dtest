@@ -94,8 +94,10 @@ class TestConfiguration(Tester):
 
         cluster.set_batch_commitlog(enabled=True, use_batch_window = cluster.version() < '5.0')
         cluster.set_configuration_options(values={'commitlog_segment_size_in_mb': 1})
-        cluster.start()
         node = cluster.nodelist()[0]
+        mark = node.mark_log()
+        cluster.start()
+        node.watch_log_for("Created default superuser role 'cassandra'", from_mark=mark)  # don't race with async default role creation, which creates a write
         session = self.patient_exclusive_cql_connection(node)
 
         # set up a keyspace without durable writes, then alter it to use them
