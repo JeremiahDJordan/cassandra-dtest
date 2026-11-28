@@ -1176,7 +1176,7 @@ class TestAuth(AbstractTestAuth):
             config['enable_materialized_views'] = 'true'
         if self.dtest_config.cassandra_version_from_build >= '4.0':
             config['network_authorizer'] = 'org.apache.cassandra.auth.CassandraNetworkAuthorizer'
-        if self.dtest_config.cassandra_version_from_build >= '5.0':
+        if self.dtest_config.cassandra_version_from_build >= '4.0':
             disable_role_password_update_rate_limit(self.cluster)
         self.cluster.set_configuration_options(values=config)
         self.cluster.populate(nodes).start()
@@ -1236,7 +1236,7 @@ class TestAuthRoles(AbstractTestAuth):
                 'roles_validity_in_ms': 0,
                 'num_tokens': 1
             })
-        if fixture_dtest_setup.dtest_config.cassandra_version_from_build >= '5.0':
+        if fixture_dtest_setup.dtest_config.cassandra_version_from_build >= '4.0':
             disable_role_password_update_rate_limit(fixture_dtest_setup.cluster)
         fixture_dtest_setup.cluster.populate(1, debug=True).start(jvm_args=['-XX:-PerfDisableSharedMem'])
         nodes = fixture_dtest_setup.cluster.nodelist()
