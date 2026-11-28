@@ -82,7 +82,7 @@ class TestConfiguration(Tester):
                                 "AND DURABLE_WRITES = true")
         durable_session.execute('CREATE TABLE ks.tab (key int PRIMARY KEY, a int, b int, c int)')
         logger.debug('commitlog size diff = ' + str(commitlog_size(durable_node) - durable_init_size))
-        write_to_trigger_fsync(durable_session, 'ks', 'tab')
+        write_to_trigger_fsync(durable_session, prepare_insert(durable_session, 'ks', 'tab'))
         logger.debug('commitlog size diff = ' + str(commitlog_size(durable_node) - durable_init_size))
 
         assert commitlog_size(durable_node) > durable_init_size, \
@@ -102,8 +102,10 @@ class TestConfiguration(Tester):
         session.execute("CREATE KEYSPACE ks WITH REPLICATION = {'class': 'SimpleStrategy', 'replication_factor': 1} "
                         "AND DURABLE_WRITES = false")
         session.execute('CREATE TABLE ks.tab (key int PRIMARY KEY, a int, b int, c int)')
+        # preparing writes the statement to system.prepared_statements, which is durable
+        insert = prepare_insert(session, 'ks', 'tab')
         init_size = commitlog_size(node)
-        write_to_trigger_fsync(session, 'ks', 'tab')
+        write_to_trigger_fsync(session, insert)
         assert commitlog_size(node) == init_size, "Commitlog was written with durable writes disabled"
 
     def test_relative_paths(self, monkeypatch):
@@ -164,9 +166,14 @@ class TestConfiguration(Tester):
         assert chunk_length == value, "Expected chunk_length: {}.  We got: {}".format(value, chunk_length)
 
 
-def write_to_trigger_fsync(session, ks, table):
+def prepare_insert(session, ks, table):
+    return session.prepare('INSERT INTO "{ks}"."{table}" (key, a, b, c) '
+                           'VALUES (?, ?, ?, ?)'.format(ks=ks, table=table))
+
+
+def write_to_trigger_fsync(session, insert):
     """
-    Given a session, a keyspace name, and a table name, inserts enough values
+    Given a session and the statement from prepare_insert, inserts enough values
     to trigger an fsync to the commitlog, assuming the cluster's
     commitlog_segment_size_in_mb is 1. Assumes the table's columns are
     (key int, a int, b int, c int).
@@ -178,8 +185,7 @@ def write_to_trigger_fsync(session, ks, table):
        the consumer returns. This may also produce a deadlock in the IO event thread."
     """
     execute_concurrent_with_args(session,
-                                 session.prepare('INSERT INTO "{ks}"."{table}" (key, a, b, c) '
-                                                 'VALUES (?, ?, ?, ?)'.format(ks=ks, table=table)),
+                                 insert,
                                  ((x, x + 1, x + 2, x + 3)
                                  for x in range(50000)), concurrency=5)
 
