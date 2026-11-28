@@ -191,7 +191,14 @@ class TestHelper(Tester):
         logger.debug('sstables after increment {}'.format(str(sstables)))
 
     def uuid_sstable_identifiers_enabled(self, session):
-        return 'true' == session.execute("select value from system_views.settings where name = 'uuid_sstable_identifiers_enabled'")[0][0]
+        if self.cluster.version() < '4.0':
+            return False
+        # DataStax 4.0 names the setting enable_uuid_sstable_identifiers
+        for name in ('uuid_sstable_identifiers_enabled', 'enable_uuid_sstable_identifiers'):
+            rows = list(session.execute("select value from system_views.settings where name = '{}'".format(name)))
+            if rows:
+                return 'true' == rows[0][0]
+        return False
 
     def get_latest_generation(self, sstables):
         """
@@ -264,7 +271,7 @@ class TestScrubIndexes(TestHelper):
         node1 = cluster.nodelist()[0]
 
         session = self.patient_cql_connection(node1)
-        should_assert_sstables = cluster.version() < '5.0' or (cluster.version() >= '5.0' and not self.uuid_sstable_identifiers_enabled(session))
+        should_assert_sstables = not self.uuid_sstable_identifiers_enabled(session)
         create_ks(session, KEYSPACE, 1)
 
         self.create_users(session)
@@ -310,7 +317,7 @@ class TestScrubIndexes(TestHelper):
         node1 = cluster.nodelist()[0]
 
         session = self.patient_cql_connection(node1)
-        should_assert_sstables = cluster.version() < '5.0' or (cluster.version() >= '5.0' and not self.uuid_sstable_identifiers_enabled(session))
+        should_assert_sstables = not self.uuid_sstable_identifiers_enabled(session)
         create_ks(session, KEYSPACE, 1)
 
         self.create_users(session)
@@ -341,7 +348,7 @@ class TestScrubIndexes(TestHelper):
         node1 = cluster.nodelist()[0]
 
         session = self.patient_cql_connection(node1)
-        should_assert_sstables = cluster.version() < '5.0' or (cluster.version() >= '5.0' and not self.uuid_sstable_identifiers_enabled(session))
+        should_assert_sstables = not self.uuid_sstable_identifiers_enabled(session)
         create_ks(session, KEYSPACE, 1)
 
         session.execute("CREATE TABLE users (user_id uuid PRIMARY KEY, email text, uuids list<uuid>)")
@@ -418,7 +425,7 @@ class TestScrub(TestHelper):
         node1.nodetool('disableautocompaction')
 
         session = self.patient_cql_connection(node1)
-        should_assert_sstables = cluster.version() < '5.0' or (cluster.version() >= '5.0' and not self.uuid_sstable_identifiers_enabled(session))
+        should_assert_sstables = not self.uuid_sstable_identifiers_enabled(session)
         create_ks(session, KEYSPACE, 1)
 
         self.create_users(session)
@@ -464,7 +471,7 @@ class TestScrub(TestHelper):
         node1 = cluster.nodelist()[0]
 
         session = self.patient_cql_connection(node1)
-        should_assert_sstables = cluster.version() < '5.0' or (cluster.version() >= '5.0' and not self.uuid_sstable_identifiers_enabled(session))
+        should_assert_sstables = not self.uuid_sstable_identifiers_enabled(session)
         create_ks(session, KEYSPACE, 1)
 
         self.create_users(session)
@@ -495,7 +502,7 @@ class TestScrub(TestHelper):
         node1 = cluster.nodelist()[0]
 
         session = self.patient_cql_connection(node1)
-        should_assert_sstables = cluster.version() < '5.0' or (cluster.version() >= '5.0' and not self.uuid_sstable_identifiers_enabled(session))
+        should_assert_sstables = not self.uuid_sstable_identifiers_enabled(session)
         create_ks(session, KEYSPACE, 1)
 
         self.create_users(session)
