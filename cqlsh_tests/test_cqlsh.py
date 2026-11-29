@@ -130,13 +130,6 @@ class TestCqlsh(Tester, CqlshMixin):
         super(TestCqlsh, self).tearDown()
 
 
-    def get_cc_auto_repair(self):
-        # CC 6.0 describes the auto_repair options of every table
-        if self.is_cc5() and self.cluster.version() >= LooseVersion('6.0'):
-            return ("\n            AND auto_repair = {'full_enabled': 'true', 'incremental_enabled': 'true', "
-                    "'preview_repaired_enabled': 'true', 'priority': '0'}")
-        return ""
-
     def get_cc_compaction(self):
         # CC uses UCS by default
         cc_ucs = "AND compaction = {'class': 'org.apache.cassandra.db.compaction.UnifiedCompactionStrategy'}"
@@ -1225,8 +1218,8 @@ CREATE TYPE test.address_type (
             AND read_repair = 'BLOCKING'
             AND transactional_mode = 'off'
             AND transactional_migration_from = 'none'
-            AND speculative_retry = '99p'%s;
-        """ % (compaction, self.get_cc_auto_repair())
+            AND speculative_retry = '99p';
+        """ % compaction
         elif self.cluster.version() >= LooseVersion('4.2') and not self.is_cc4():
             compaction = self.get_cc_compaction() if self.is_cc5() else (
                 "AND compaction = {'class': 'org.apache.cassandra.db.compaction.SizeTieredCompactionStrategy', "
@@ -1396,8 +1389,8 @@ CREATE TYPE test.address_type (
             AND read_repair = 'BLOCKING'
             AND transactional_mode = 'off'
             AND transactional_migration_from = 'none'
-            AND speculative_retry = '99p'%s;
-        """ % (compaction, self.get_cc_auto_repair())
+            AND speculative_retry = '99p';
+        """ % compaction
         elif self.cluster.version() >= LooseVersion('4.2') and not self.is_cc4():
             compaction = self.get_cc_compaction() if self.is_cc5() else (
                 "AND compaction = {'class': 'org.apache.cassandra.db.compaction.SizeTieredCompactionStrategy', "
@@ -1597,8 +1590,8 @@ CREATE TYPE test.address_type (
                 AND memtable_flush_period_in_ms = 0
                 AND min_index_interval = 128
                 AND read_repair = 'BLOCKING'
-                AND speculative_retry = '99p'%s;
-               """ % (compaction, self.get_cc_auto_repair())
+                AND speculative_retry = '99p';
+               """ % compaction
         elif self.cluster.version() >= LooseVersion('4.1') and not self.is_cc4():
             return """
                 CREATE MATERIALIZED VIEW test.users_by_state AS
