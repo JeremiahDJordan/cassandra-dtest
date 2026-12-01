@@ -334,10 +334,14 @@ class BootstrapTester(Tester):
 
         # Since CEP-21, this warning is logged twice on the coordinator (node1) as it is a CMS member so it applies the
         # schema transformation once as a dry run for validation, then again when committing to the metadata log. With
-        # TCM, node2 also logs the warning as it applies the transform when it gets replicated to it by the CMS.
+        # TCM, node2 also logs the warning as it applies the transform when it gets replicated to it by the CMS. In
+        # converged core 6.0's gossip mode, only the coordinator logs it: node2 applies the pushed schema without
+        # validating it.
         if cluster.version() >= '4.0':
             warning = 'Your replication factor 3 for keyspace k is higher than the number of nodes 1 for datacenter dc1'
-            if cluster.version() >= LooseVersion('5.1'):   # we now log this on all nodes
+            if self.runs_gossip_mode():
+                assert len(node1.grep_log(warning)) > 0
+            elif cluster.version() >= LooseVersion('5.1'):   # we now log this on all nodes
                 assert len(node1.grep_log(warning)) == 2
                 assert len(node2.grep_log(warning)) == 1
             else:
@@ -350,7 +354,9 @@ class BootstrapTester(Tester):
 
         if cluster.version() >= '4.0':
             warning = 'Your replication factor 2 for keyspace k is higher than the number of nodes 1 for datacenter dc1'
-            if cluster.version() >= LooseVersion('5.1'):
+            if self.runs_gossip_mode():
+                assert len(node1.grep_log(warning)) > 0
+            elif cluster.version() >= LooseVersion('5.1'):
                 assert len(node1.grep_log(warning)) == 2  # we now log this on all nodes
                 assert len(node2.grep_log(warning)) == 1
             else:
@@ -783,8 +789,10 @@ class BootstrapTester(Tester):
             res = node1.nodetool('abortbootstrap --ip 127.0.0.2')
         # Now start it again, it should be allowed to join
         mark = node2.mark_log()
-        node2.start()
+        node2.start(wait_for_binary_proto=True)
         node2.watch_log_for("JOINING:", from_mark=mark)
+        ntout = node1.nodetool('status').stdout
+        assert re.search(r'UN\s+' + node2.ip_addr, ntout), ntout
 
     @since('3.0')
     @ported_to_in_jvm('4.1')
