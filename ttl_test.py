@@ -369,8 +369,8 @@ class TestTTL(Tester):
         Checks that expiration date overflow policy is correctly applied
         @jira_ticket CASSANDRA-14092 and CASSANDRA-14227
         """
-        # Post 5.0 TTL may overflow in 2038 (legacy) or 2106 C14227
-        overflow_policy_applies = "NONE" != self.cluster.nodelist()[0].get_conf_option("storage_compatibility_mode") \
+        # Post 5.0 TTL may overflow in 2038 (legacy, before 5.0 and in its 4.0 storage compatibility modes) or 2106 C14227
+        overflow_policy_applies = self.cluster.nodelist()[0].get_conf_option("storage_compatibility_mode") in (None, 'CASSANDRA_4', 'HCD_1') \
                                   or datetime.date.today().year >= 2086
         MAX_TTL = 20 * 365 * 24 * 60 * 60  # 20 years in seconds
         default_time_to_live = MAX_TTL if default_ttl else None
