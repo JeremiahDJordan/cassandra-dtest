@@ -405,6 +405,24 @@ class DTestSetup(object):
         return (0 < len(self.cluster.nodelist()) and self.cluster.nodelist()[0].is_converged_core()
                 and self.cluster.version() >= LooseVersion('5.0'))
 
+    def runs_gossip_mode(self):
+        """ Does a new cluster run schema and topology through gossip until nodetool cms initialize
+
+        Converged core 6.0 does in storage compatibility modes HCD_1 and HCD_2, the modes this checks; a new cluster in
+        the Apache Cassandra modes isn't covered.
+        """
+        return (self.cluster.version() >= LooseVersion('6.0')
+                and self.cluster._config_options.get('storage_compatibility_mode') in ('HCD_1', 'HCD_2'))
+
+    def require_cluster_metadata_service(self):
+        """ Run the test in storage compatibility mode NONE if a new cluster would run in gossip mode
+
+        For the tests of new nodes with join_ring=false or in write survey mode, which converged core 6.0 refuses
+        before the cluster metadata service is initialized.
+        """
+        if self.runs_gossip_mode():
+            self.cluster.set_configuration_options(values={'storage_compatibility_mode': 'NONE'})
+
 
     def cleanup_last_test_dir(self):
         if os.path.exists(self.last_test_dir):
@@ -517,9 +535,10 @@ class DTestSetup(object):
 
         if self.cluster.cassandra_version() >= '5.0':
             mode = os.environ.get('TEST_STORAGE_COMPATIBILITY_MODE', 'NONE')
-            # 'HCD_1' exists only in converged-core (CC5/HCD) builds; Apache 5.0/trunk reject it
-            nodes = self.cluster.nodelist()
-            if mode == 'HCD_1' and nodes and not nodes[0].is_converged_core():
+            # 'HCD_1' and 'HCD_2' exist only in converged-core (CC5/HCD) builds; Apache 5.0/trunk reject them. The
+            # cluster may have no nodes yet: check its installation, as ccm's Node.is_converged_core() does
+            if mode in ('HCD_1', 'HCD_2') and not glob.glob(os.path.join(self.cluster.get_install_dir(), '**', 'dse-db-*.jar'),
+                                                             recursive=True):
                 mode = 'NONE'
             values['storage_compatibility_mode'] = mode
 

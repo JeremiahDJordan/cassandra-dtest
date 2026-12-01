@@ -1288,6 +1288,8 @@ class TestPreJoinCallback(Tester):
         self._base_test(resume)
 
     def test_manual_join(self):
+        self.require_cluster_metadata_service()
+
         def manual_join(cluster, token):
             node2 = new_node(cluster)
             node2.set_configuration_options(values={'initial_token': token})
@@ -1301,6 +1303,8 @@ class TestPreJoinCallback(Tester):
         self._base_test(manual_join)
 
     def test_write_survey(self):
+        self.require_cluster_metadata_service()
+
         def write_survey_and_join(cluster, token):
             node2 = new_node(cluster)
             node2.set_configuration_options(values={'initial_token': token})

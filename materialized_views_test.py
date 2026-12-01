@@ -650,6 +650,7 @@ class TestMaterializedViews(Tester):
         for different replication factors.
         """
 
+        self.require_cluster_metadata_service()
         session = self.prepare(rf=rf)
 
         logger.debug("Creating table and view")
@@ -802,6 +803,7 @@ class TestMaterializedViews(Tester):
         Test that materialized views work as expected when adding a node in write survey mode.
         """
 
+        self.require_cluster_metadata_service()
         session = self.prepare()
 
         session.execute("CREATE TABLE t (id int PRIMARY KEY, v int)")
