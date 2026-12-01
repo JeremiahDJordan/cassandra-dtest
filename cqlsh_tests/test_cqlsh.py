@@ -1056,7 +1056,7 @@ CREATE OR REPLACE AGGREGATE test.average(int)
         # Describe keyspaces
         expected_keyspaces = ['system_schema', 'system', 'system_traces', 'system_views',
                               'system_auth', 'system_distributed', 'system_virtual_schema']
-        if self.cluster.version() >= LooseVersion('5.1'):
+        if self.cluster.version() >= LooseVersion('5.1') and not self.runs_gossip_mode():
             expected_keyspaces.append('system_cluster_metadata')
 
         node1, = self.cluster.nodelist()
