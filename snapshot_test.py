@@ -385,7 +385,8 @@ class TestArchiveCommitlog(SnapshotTester):
         if self.cluster.version() >= LooseVersion('5.1'):
             local_dirs = self.make_snapshot(node1, 'system', 'local_metadata_log', 'local_metadata_log')
             metadata_snapshot_dirs = self.make_snapshot(node1, 'system', 'metadata_snapshots', 'metadata_snapshots')
-            cluster_metadata_snapshot_dirs = self.make_snapshot(node1, 'system_cluster_metadata', 'distributed_metadata_log', 'distributed_metadata_log')
+            # in gossip mode, there's no system_cluster_metadata keyspace before nodetool cms initialize
+            cluster_metadata_snapshot_dirs = [] if self.runs_gossip_mode() else self.make_snapshot(node1, 'system_cluster_metadata', 'distributed_metadata_log', 'distributed_metadata_log')
 
         try:
             # Write more data:
