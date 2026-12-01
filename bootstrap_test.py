@@ -784,12 +784,13 @@ class BootstrapTester(Tester):
 
         # wipe any data for node2
         self._cleanup(node2)
-        if cluster.version() >= LooseVersion('5.1'):
+        if cluster.version() >= LooseVersion('5.1') and not self.runs_gossip_mode():
             node1.watch_log_for("127.0.0.2:7000 is now DOWN", from_mark=mark)
             res = node1.nodetool('abortbootstrap --ip 127.0.0.2')
         # Now start it again, it should be allowed to join
         mark = node2.mark_log()
-        node2.start(wait_for_binary_proto=True)
+        # streams the data at the throughput set above
+        node2.start(wait_for_binary_proto=300)
         node2.watch_log_for("JOINING:", from_mark=mark)
         ntout = node1.nodetool('status').stdout
         assert re.search(r'UN\s+' + node2.ip_addr, ntout), ntout
