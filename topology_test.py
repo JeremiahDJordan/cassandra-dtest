@@ -25,6 +25,7 @@ class TestTopology(Tester):
         @jira_ticket CASSANDRA-9034
         Check that AssertionError is not thrown on SizeEstimatesRecorder before node joins ring
         """
+        self.require_cluster_metadata_service()
         cluster = self.cluster.populate(1)
         node1, = cluster.nodelist()
 

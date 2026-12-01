@@ -237,6 +237,7 @@ class BaseReplaceAddressTest(Tester):
         @jira_ticket CASSANDRA-8523
         """
         default_install_dir = self.cluster.get_install_dir()
+        self.require_cluster_metadata_service()
         self._setup(opts={'hinted_handoff_enabled': False}, mixed_versions=mixed_versions)
 
         self._insert_data(n='1k')

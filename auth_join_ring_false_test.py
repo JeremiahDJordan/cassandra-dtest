@@ -44,6 +44,7 @@ class TestAuth(Tester):
         * Verify that bad user gives AuthenticationFailed exception
         """
         # also tests default user creation (cassandra/cassandra)
+        self.require_cluster_metadata_service()
         self.prepare(nodes=2)
 
         node3 = self.cluster.create_node('node3', False,
@@ -75,6 +76,7 @@ class TestAuth(Tester):
         * Add a second node in `join_ring=false` mode
         * Connect (through the non-ring node) as one of the new users, and check that the LIST USERS behavior is also correct there.
         """
+        self.require_cluster_metadata_service()
         self.prepare()
 
         session = self.get_session(user='cassandra', password='cassandra')
@@ -119,6 +121,7 @@ class TestAuth(Tester):
         assert users['dave']
 
     def test_modify_and_select_auth(self):
+        self.require_cluster_metadata_service()
         self.prepare()
 
         cassandra = self.get_session(user='cassandra', password='cassandra')

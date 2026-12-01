@@ -884,6 +884,7 @@ class AbortedQueryTester(CQLTester):
                                                   'read_request_timeout_in_ms': 1000,
                                                   'range_request_timeout_in_ms': 1000})
 
+        self.require_cluster_metadata_service()
         cluster.populate(2)
         node1, node2 = cluster.nodelist()
 
@@ -999,6 +1000,7 @@ class AbortedQueryTester(CQLTester):
                                                   'read_request_timeout_in_ms': 1000,
                                                   'range_request_timeout_in_ms': 1000})
 
+        self.require_cluster_metadata_service()
         cluster.populate(2)
         node1, node2 = cluster.nodelist()
 
@@ -1096,6 +1098,7 @@ class TestCQLSlowQuery(CQLTester):
                                                   'read_request_timeout_in_ms': 120000,
                                                   'range_request_timeout_in_ms': 120000})
 
+        self.require_cluster_metadata_service()
         cluster.populate(2)
         node1, node2 = cluster.nodelist()
 

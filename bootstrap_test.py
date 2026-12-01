@@ -139,6 +139,8 @@ class BootstrapTester(Tester):
 
     @pytest.mark.no_vnodes
     def test_bootstrap_on_write_survey(self):
+        self.require_cluster_metadata_service()
+
         def bootstrap_on_write_survey_and_join(cluster, token):
             node2 = new_node(cluster)
             node2.set_configuration_options(values={'initial_token': token})
@@ -564,6 +566,7 @@ class BootstrapTester(Tester):
         """
         cluster = self.cluster
         cluster.set_environment_variable('CASSANDRA_TOKEN_PREGENERATION_DISABLED', 'True')
+        self.require_cluster_metadata_service()
         cluster.populate([1, 1])
         cluster.start()
 
