@@ -341,7 +341,8 @@ class TestReplaceAddress(BaseReplaceAddressTest):
     @pytest.mark.resource_intensive
     def test_replace_active_node(self):
         self.fixture_dtest_setup.ignore_log_patterns = list(self.fixture_dtest_setup.ignore_log_patterns) + [
-            r'Exception encountered during startup', r'Unable to replace node for token', r'Unable to replace live node /127.0.0.3:7000']
+            r'Exception encountered during startup', r'Unable to replace node for token', r'Unable to replace live node /127.0.0.3:7000',
+            r'Unable to replace node /127.0.0.3:7000']
 
         self._setup(n=3)
         self._do_replace(wait_for_binary_proto=False)
@@ -594,7 +595,7 @@ class TestReplaceAddress(BaseReplaceAddressTest):
             self.query_node.watch_log_for("FatClient {} has been silent for 30000ms, removing from gossip".format(node_log_str), timeout=120)
             if self.cluster.version() < LooseVersion('5.1'):
                 self.query_node.watch_log_for("Node {} failed during replace.".format(node_log_str), timeout=120, filename='debug.log')
-            else:
+            elif not self.runs_gossip_mode():
                 logger.debug("Calling nodetool abortbootstrap --ip {}".format(self.replacement_node.address()))
                 self.query_node.nodetool("abortbootstrap --ip {}".format(self.replacement_node.address()))
 
