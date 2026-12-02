@@ -118,6 +118,8 @@ class TestTransientReplicationRing(Tester):
                                                        'commitlog_sync_period_in_ms': 500,
                                                        'enable_transient_replication': True,
                                                        'partitioner': 'org.apache.cassandra.dht.OrderPreservingPartitioner'})
+        # the ring changes of a keyspace with transient replication need the cluster metadata service
+        self.require_cluster_metadata_service()
         logger.debug("CLUSTER INSTALL DIR: ")
         logger.debug(self.cluster.get_install_dir())
         self.cluster.populate(3, tokens=self.tokens, debug=True, install_byteman=True)
