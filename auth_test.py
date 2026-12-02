@@ -114,11 +114,12 @@ class TestAuth(AbstractTestAuth):
                 WITH replication = {'class':'SimpleStrategy', 'replication_factor':3};
         """)
 
-        assert 3 == auth_metadata.replication_strategy.replication_factor
-
-        # Run repair to workaround read repair issues caused by CASSANDRA-10655
+        # Run repair to workaround read repair issues caused by CASSANDRA-10655, before the driver's next queries: until
+        # then a quorum of the new system_auth replicas can miss the role they are authorized with
         logger.debug("Repairing before altering RF")
         self.cluster.repair()
+
+        assert 3 == auth_metadata.replication_strategy.replication_factor
 
         logger.debug("Shutting down client cluster")
         session.cluster.shutdown()
