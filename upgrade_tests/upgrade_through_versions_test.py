@@ -26,7 +26,7 @@ from .upgrade_manifest import (build_upgrade_pairs, jdk_compatible_steps,
                                indev_trunk,
                                CASSANDRA_4_0, CASSANDRA_5_0,
                                CC4, CC5, HCD_1, HCD_2,
-                               get_cluster_class,
+                               get_cluster_class, upgrade_options,
                                RUN_STATIC_UPGRADE_MATRIX, CURRENT_JAVA_VERSION)
 
 logger = logging.getLogger(__name__)
@@ -495,6 +495,8 @@ class TestUpgrade(Tester):
                 self.cluster.set_install_dir(version=version_meta.version)
                 self.install_nodetool_legacy_parsing()
                 self.fixture_dtest_setup.reinitialize_cluster_for_different_version()
+                self._set_upgrade_options(self.cluster, version_meta)
+            self._leave_compatibility_mode(rolling=True)
 
             # Stop write processes
             write_proc.terminate()
@@ -515,7 +517,13 @@ class TestUpgrade(Tester):
                 self.cluster.set_install_dir(version=version_meta.version)
                 self.install_nodetool_legacy_parsing()
                 self.fixture_dtest_setup.reinitialize_cluster_for_different_version()
+                self._set_upgrade_options(self.cluster, version_meta)
 
+                self._check_values()
+                self._check_counters()
+                self._check_select_count()
+
+            if self._leave_compatibility_mode(rolling=False):
                 self._check_values()
                 self._check_counters()
                 self._check_select_count()
@@ -596,6 +604,7 @@ class TestUpgrade(Tester):
             if LooseVersion(version_meta.family) >= CASSANDRA_5_0 or node.is_converged_core():
                 # only clusters starting from <5.0 will have enable_scripted_user_defined_functions=true
                 node.set_configuration_options({'enable_scripted_user_defined_functions': 'false'})
+            self._set_upgrade_options(node, version_meta)
 
         # hacky? yes. We could probably extend ccm to allow this publicly.
         # the topology file needs to be written before any nodes are started
@@ -612,6 +621,33 @@ class TestUpgrade(Tester):
                                    '-Dcassandra.shadow_round_timeout_millis=100'])  # gossip to construct initial ClusterMetadata will fail on the
                                                                                     # first node as everything is down
             node.nodetool('upgradesstables -a')
+
+    def _set_upgrade_options(self, node_or_cluster, version_meta):
+        node_or_cluster.set_configuration_options(upgrade_options(self.test_version_metas[0], version_meta))
+
+    def _leave_compatibility_mode(self, rolling):
+        """
+        Once every node runs converged core 5.0 in the storage_compatibility_mode of the upgrade path, restarts the nodes
+        in UPGRADING and then in NONE, as that path ends, a node at a time if `rolling`. Returns whether it did.
+        """
+        if 'storage_compatibility_mode' not in upgrade_options(self.test_version_metas[0], self.test_version_metas[-1]):
+            return False
+        for mode in ('UPGRADING', 'NONE'):
+            self.cluster.set_configuration_options({'storage_compatibility_mode': mode})
+            nodes = self.cluster.nodelist()
+            for group in ([[node] for node in nodes] if rolling else [nodes]):
+                if rolling:
+                    time.sleep(60)
+                for node in group:
+                    node.drain()
+                    node.stop(wait_other_notice=False)
+                for node in group:
+                    logger.debug('Starting %s in storage_compatibility_mode %s' % (node.name, mode))
+                    node.set_configuration_options({'storage_compatibility_mode': mode})
+                    node.start(wait_other_notice=400, wait_for_binary_proto=True)
+                if rolling:
+                    self._check_on_subprocs(self.fixture_dtest_setup.subprocs)
+        return True
 
     def _log_current_ver(self, current_version_meta):
         """
