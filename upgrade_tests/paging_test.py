@@ -1543,3 +1543,6 @@ for klaus in BasePagingTester.__subclasses__():
         if not upgrade_applies_to_env:
             add_skip(cls, 'test not applicable to env.')
         globals()[gen_class_name] = cls
+
+# pytest would collect the last generated class a second time under the name of the loop variable
+globals().pop('cls', None)
