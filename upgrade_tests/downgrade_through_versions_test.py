@@ -17,14 +17,15 @@ from cassandra import AuthenticationFailed, ConsistencyLevel, InvalidRequest, Un
 from cassandra.cluster import NoHostAvailable
 from cassandra.query import BatchStatement, BatchType, SimpleStatement
 
-from dtest import Tester
-from tools.assertions import assert_all, assert_one
+from dtest import Tester, mk_bman_path
+from tools.assertions import assert_all, assert_none, assert_one
 from tools.misc import generate_ssl_stores
 from .dse_procedure import (DSE_6_9_STALE_VERSION_HINT_ERROR, DSE_JVM_OPTIONS, assert_no_transaction_logs,
                             dse_snitch_location, prepare_files_for_rollback_to_dse,
                             restart_after_rollback_to_dse_6_9, set_auth_classes, set_dse_internode_ssl,
                             set_dse_location, set_dse_nodesync, set_jvm_options, stop_dse_nodes_for_upgrade,
-                            stop_nodes_for_rollback_to_dse, wait_for_hints_delivered, wait_for_hints_files_gone)
+                            stop_nodes_for_rollback_to_dse, wait_for_dse_hints_delivered, wait_for_hints_delivered,
+                            wait_for_hints_files_gone)
 from .upgrade_manifest import (build_downgrade_pairs,
                                CC4, CC5, DSE_6_9, HCD_1, HCD_2, dse_mode_path,
                                get_cluster_class, upgrade_options)
@@ -740,6 +741,111 @@ class DseRollbackMixin(object):
         if vectors:
             assert_one(session, "SELECT k FROM ks.t ORDER BY e ANN OF [1.0, 5.0] LIMIT 1", [5])
         session.cluster.shutdown()
+
+    def test_rollback_after_truncate(self):
+        """
+        A node in the DSE mode keeps a logged batch that a DSE node stored in its batchlog, and misses an LWT and a write
+        that a DSE node hints to it; the tables are truncated through the node in the mode and through a DSE node, and
+        the node is rolled back. DSE skips what predates the truncation: the batch's mutation, the hints, and the LWT's
+        commit that a SERIAL read sends to the rolled back node; the same for tables that weren't truncated is applied.
+        The batch's other table is in a keyspace whose one replica, a DSE node, is down during the batch and gets no hint,
+        so that its row comes only from DSE's replay.
+        """
+        self.prepare()
+        target_meta = self.test_version_metas[1]
+        cluster = self.cluster
+        cluster.populate(3)
+        set_jvm_options(cluster.nodelist(), *DSE_JVM_OPTIONS)
+        [node.start(use_jna=True, wait_for_binary_proto=True) for node in cluster.nodelist()]
+        node1, node2, node3 = cluster.nodelist()
+        self.dse_location = dse_snitch_location(cluster, node1)
+
+        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
+        session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
+        session.execute("CREATE KEYSPACE ks_one WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}")
+        for table in ('ks.batched', 'ks_one.batched_kept', 'ks.hint', 'ks.hint_kept', 'ks.lwt', 'ks.lwt_kept'):
+            session.execute("CREATE TABLE {} (k int PRIMARY KEY, v int)".format(table))
+        session.cluster.control_connection.wait_for_schema_agreement()
+        session.cluster.shutdown()
+
+        self.upgrade_to_starting_version(nodes=[node1])
+        node1.stop(wait_other_notice=True)
+        node1.byteman_port = '4100'
+        node1.update_startup_byteman_script(mk_bman_path('dse_rollback/keep_batch.btm'))
+        node1.start(wait_other_notice=True, wait_for_binary_proto=True)
+        kept = next(k for k in range(100) if self._replicas(node2, 'ks_one', 'batched_kept', k) == [node3.address()])
+
+        # node 2 holds its hints, for node 3 here and for node 1 below; with node 3 down, it stores the batch in node 1's
+        # batchlog only (a partition in each table: a single partition batch skips the batchlog)
+        node2.nodetool('pausehandoff')
+        node3.stop(wait_other_notice=True)
+        session = self.patient_exclusive_cql_connection(node2, protocol_version=self.protocol_version)
+        batch = BatchStatement(batch_type=BatchType.LOGGED, consistency_level=ConsistencyLevel.ANY)
+        batch.add(SimpleStatement("INSERT INTO ks.batched (k, v) VALUES (1, 1)"))
+        batch.add(SimpleStatement("INSERT INTO ks_one.batched_kept (k, v) VALUES ({}, 1)".format(kept)))
+        session.execute(batch)
+        session.cluster.shutdown()
+        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
+        assert_one(session, "SELECT count(*) FROM system.batches", [1])
+        session.cluster.shutdown()
+        node3.start(wait_other_notice=True, wait_for_binary_proto=True)
+        session = self.patient_exclusive_cql_connection(node3, protocol_version=self.protocol_version)
+        assert_none(session, "SELECT * FROM ks_one.batched_kept")
+        session.cluster.shutdown()
+
+        node1.stop(wait_other_notice=True)
+        session = self.patient_exclusive_cql_connection(node2, protocol_version=self.protocol_version)
+        for table in ('hint', 'hint_kept'):
+            session.execute(SimpleStatement("INSERT INTO ks.{} (k, v) VALUES (1, 1)".format(table), consistency_level=ConsistencyLevel.ONE))
+        for table in ('lwt', 'lwt_kept'):
+            assert_one(session, "INSERT INTO ks.{} (k, v) VALUES (1, 1) IF NOT EXISTS".format(table), [True], cl=ConsistencyLevel.QUORUM)
+        session.cluster.shutdown()
+        node1.start(wait_other_notice=True, wait_for_binary_proto=True)
+
+        for node, tables in ((node1, ('batched', 'lwt')), (node2, ('hint',))):
+            session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
+            for table in tables:
+                session.execute("TRUNCATE ks." + table)
+                assert_none(session, "SELECT * FROM ks." + table, cl=ConsistencyLevel.ALL)
+            session.cluster.shutdown()
+
+        node1.byteman_port = '0'
+        node1.byteman_startup_script = None
+        self.downgrade_to_version(target_meta, partial=True, nodes=(node1,))
+        node1.nodetool('replaybatchlog')
+        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
+        assert_one(session, "SELECT k, v FROM ks_one.batched_kept", [kept, 1])
+        assert_none(session, "SELECT * FROM system.batches")
+        session.cluster.shutdown()
+
+        # node 1 completes the LWTs with node 3, which has the commits, before node 2 delivers the hints
+        node2.stop(wait_other_notice=True)
+        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
+        assert_none(session, "SELECT * FROM ks.lwt WHERE k = 1", cl=ConsistencyLevel.SERIAL)
+        assert_one(session, "SELECT k, v FROM ks.lwt_kept WHERE k = 1", [1, 1], cl=ConsistencyLevel.SERIAL)
+        session.cluster.shutdown()
+        node3.stop(wait_other_notice=True)
+        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
+        assert_none(session, "SELECT * FROM ks.lwt", cl=ConsistencyLevel.ONE)
+        assert_one(session, "SELECT k, v FROM ks.lwt_kept", [1, 1], cl=ConsistencyLevel.ONE)
+        session.cluster.shutdown()
+
+        # a restart resumes the delivery of hints
+        node3.start(wait_other_notice=True, wait_for_binary_proto=True)
+        node2.start(wait_other_notice=True, wait_for_binary_proto=True)
+        wait_for_dse_hints_delivered(node2)
+        node2.stop(wait_other_notice=True)
+        node3.stop(wait_other_notice=True)
+        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
+        for table in ('ks.batched', 'ks.hint', 'ks.lwt'):
+            assert_none(session, "SELECT * FROM " + table, cl=ConsistencyLevel.ONE)
+        for table in ('ks.hint_kept', 'ks.lwt_kept'):
+            assert_one(session, "SELECT k, v FROM " + table, [1, 1], cl=ConsistencyLevel.ONE)
+
+    @staticmethod
+    def _replicas(node, keyspace, table, key):
+        out = node.nodetool('getendpoints {} {} {}'.format(keyspace, table, key))[0]
+        return [line.strip().lstrip('/').split(':')[0] for line in out.splitlines() if line.strip()]
 
     def _assert_lwt_rows(self, session):
         for k in range(10):
