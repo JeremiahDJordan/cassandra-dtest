@@ -21,11 +21,12 @@ from cassandra.query import SimpleStatement
 
 from dtest import Tester, needs_cms_initialize
 from tools.misc import generate_ssl_stores, new_node
+from .dse_procedure import dse_snitch_location, set_dse_internode_ssl, set_dse_location, stop_dse_node_for_upgrade
 from .upgrade_manifest import (build_upgrade_pairs, jdk_compatible_steps,
                                current_4_0_x, current_4_1_x, current_5_0_x,
                                indev_trunk,
                                CASSANDRA_4_0, CASSANDRA_5_0,
-                               CC4, CC5, HCD_1, HCD_2,
+                               CC4, CC5, DSE_FAMILIES, HCD_1, HCD_2,
                                get_cluster_class, upgrade_options,
                                RUN_STATIC_UPGRADE_MATRIX, CURRENT_JAVA_VERSION)
 
@@ -448,6 +449,8 @@ class TestUpgrade(Tester):
             logger.debug("***using internode ssl***")
             generate_ssl_stores(self.fixture_dtest_setup.test_path)
             self.cluster.enable_internode_ssl(self.fixture_dtest_setup.test_path)
+            if self.test_version_metas[0].family in DSE_FAMILIES:
+                set_dse_internode_ssl(self.cluster, self.test_version_metas[0])
 
         if populate:
             # Start with 3 node cluster
@@ -461,6 +464,7 @@ class TestUpgrade(Tester):
         for i, node in enumerate(cluster.nodelist(), 1):
             node_name = 'node' + str(i)
             setattr(self, node_name, node)
+        self.dse_location = dse_snitch_location(cluster, self.node1) if self.test_version_metas[0].family in DSE_FAMILIES else None
 
         if create_schema:
             if rolling:
@@ -583,9 +587,12 @@ class TestUpgrade(Tester):
         self.install_nodetool_legacy_parsing()
         for node in nodes:
             logger.debug('Shutting down node: ' + node.name)
-            node.drain()
-            node.watch_log_for("DRAINED")
-            node.stop(wait_other_notice=False)
+            if self.test_version_metas[0].family in DSE_FAMILIES:
+                stop_dse_node_for_upgrade(node, wait_other_notice=False)
+            else:
+                node.drain()
+                node.watch_log_for("DRAINED")
+                node.stop(wait_other_notice=False)
 
         self.reinit_cluster_for_family(version_meta)
         for node in nodes:
@@ -605,6 +612,7 @@ class TestUpgrade(Tester):
                 # only clusters starting from <5.0 will have enable_scripted_user_defined_functions=true
                 node.set_configuration_options({'enable_scripted_user_defined_functions': 'false'})
             self._set_upgrade_options(node, version_meta)
+            set_dse_location(node, self.dse_location)
 
         # hacky? yes. We could probably extend ccm to allow this publicly.
         # the topology file needs to be written before any nodes are started
@@ -886,6 +894,7 @@ class BootstrapMixin(object):
 
         if nnode.get_cassandra_version() >= '4.2' or nnode.is_converged_core():
             nnode.set_configuration_options({'enable_scripted_user_defined_functions': 'false'})
+        set_dse_location(nnode, self.dse_location)
 
         nnode.start(use_jna=True, wait_other_notice=240, wait_for_binary_proto=True)
         self._write_values()

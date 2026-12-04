@@ -54,10 +54,13 @@ DSE_6_9 = '4.0.0-DSE69'
 DSE_6_9_RE = re.compile(r'^4\.0\.0\.69\d+$')
 
 
+DSE_FAMILIES = (DSE_5_1, DSE_6_8, DSE_6_9)
+
+
 RUN_STATIC_UPGRADE_MATRIX = os.environ.get('RUN_STATIC_UPGRADE_MATRIX', '').lower() in ('yes', 'true')
 
 def get_cluster_class(family):
-    if family in (DSE_5_1, DSE_6_8, DSE_6_9):
+    if family in DSE_FAMILIES:
         return DseCluster
     elif family in (HCD_2,):
         return HcdCluster
