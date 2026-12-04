@@ -660,9 +660,6 @@ def pytest_collection_modifyitems(items, config):
         if deselect_test:
             deselected_items.append(item)
         else:
-            unsupported = upgrade_manifest.unsupported_upgrade_reason(item.cls)
-            if unsupported:
-                item.add_marker(pytest.mark.skip(reason=unsupported))
             selected_items.append(item)
 
     config.hook.pytest_deselected(items=deselected_items)
