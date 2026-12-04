@@ -11,7 +11,7 @@ from abc import ABCMeta
 
 from ccmlib.common import get_available_jdk_versions, get_jdk_version_int, get_version_from_build, is_win, update_java_version
 
-from .upgrade_manifest import CASSANDRA_4_0, get_cluster_class
+from .upgrade_manifest import CASSANDRA_4_0, get_cluster_class, upgrade_options
 
 from dtest import Tester, create_ks
 
@@ -207,6 +207,7 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
                                'with Cassandra version {}'.format(self.protocol_version, new_version_from_build))
         node1.set_log_level(logging.getLevelName(logging.root.level))
         node1.set_configuration_options(values={'internode_compression': 'none'})
+        node1.set_configuration_options(values=upgrade_options(self.UPGRADE_PATH.starting_meta, self.UPGRADE_PATH.upgrade_meta))
 
         if use_thrift and node1.get_cassandra_version() < '4':
             node1.set_configuration_options(values={'start_rpc': 'true'})

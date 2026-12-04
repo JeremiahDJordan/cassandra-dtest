@@ -12,7 +12,8 @@ from thrift_test import composite, get_thrift_client, i32
 from tools.assertions import (assert_all, assert_length_equal, assert_none,
                               assert_one)
 from tools.misc import new_node
-from upgrade_tests.upgrade_manifest import indev_2_2_x, indev_3_0_x, indev_4_0_x, indev_5_0_x
+from upgrade_tests.upgrade_manifest import (indev_2_2_x, indev_3_0_x, indev_4_0_x, indev_5_0_x, indev_cc5,
+                                             upgrade_options, CC5_RE)
 
 since = pytest.mark.since
 logger = logging.getLogger(__name__)
@@ -40,13 +41,14 @@ class TestStorageEngineUpgrade(Tester):
 
         # Forcing cluster version on purpose
         if self.dtest_config.cassandra_version_from_build >= MAJOR_VERSION_6:
-            cluster.set_install_dir(version=indev_5_0_x.version)
+            self.starting_meta = indev_5_0_x
         elif self.dtest_config.cassandra_version_from_build >= MAJOR_VERSION_5:
-            cluster.set_install_dir(version=indev_4_0_x.version)
+            self.starting_meta = indev_4_0_x
         elif self.dtest_config.cassandra_version_from_build >= MAJOR_VERSION_4:
-            cluster.set_install_dir(version=indev_3_0_x.version)
+            self.starting_meta = indev_3_0_x
         else:
-            cluster.set_install_dir(version=indev_2_2_x.version)
+            self.starting_meta = indev_2_2_x
+        cluster.set_install_dir(version=self.starting_meta.version)
         self.install_nodetool_legacy_parsing()
         self.fixture_dtest_setup.reinitialize_cluster_for_different_version()
         cluster.populate(1).start()
@@ -70,6 +72,7 @@ class TestStorageEngineUpgrade(Tester):
 
         node1.set_install_dir(install_dir=self.fixture_dtest_setup.default_install_dir)
         self.install_legacy_parsing(node1)
+        self._set_upgrade_options(node1)
         node1.start(wait_for_binary_proto=True)
         if needs_cms_initialize(cluster):
             node1.nodetool("cms initialize")
@@ -78,6 +81,7 @@ class TestStorageEngineUpgrade(Tester):
             self.install_nodetool_legacy_parsing()
             # Add a new node, bootstrap=True ensures that it is not a seed
             node2 = new_node(cluster, bootstrap=True, data_center=node1.data_center)
+            self._set_upgrade_options(node2)
             node2.start(wait_for_binary_proto=True, jvm_args=self.fixture_dtest_setup.jvm_args)
 
             temp_files = self.glob_data_dirs(os.path.join('*', "tmp", "*.dat"))
@@ -88,6 +92,10 @@ class TestStorageEngineUpgrade(Tester):
         if login_keyspace:
             cursor.execute('USE ks')
         return cursor
+
+    def _set_upgrade_options(self, node):
+        if CC5_RE.match(node.get_cassandra_version().vstring):
+            node.set_configuration_options(upgrade_options(self.starting_meta, indev_cc5))
 
     def test_update_and_drop_column(self):
         """

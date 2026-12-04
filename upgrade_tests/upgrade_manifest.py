@@ -65,6 +65,23 @@ def get_cluster_class(family):
         return Cluster
 
 
+def upgrade_options(starting_meta, meta):
+    """
+    The configuration options of a node on `meta` in a cluster that started on `starting_meta`. Converged core 5.0 runs
+    in the storage_compatibility_mode of the upgrade path until every node runs it: CASSANDRA_4 from Apache Cassandra
+    4.0 and 4.1, CASSANDRA_5 from Apache Cassandra 5.0 and HCD_1 from converged core 4.0 and HCD 1.
+    """
+    if meta.family != CC5:
+        return {}
+    if starting_meta.family in (CASSANDRA_4_0, CASSANDRA_4_1):
+        return {'storage_compatibility_mode': 'CASSANDRA_4'}
+    if starting_meta.family == CASSANDRA_5_0:
+        return {'storage_compatibility_mode': 'CASSANDRA_5'}
+    if starting_meta.family in (CC4, HCD_1):
+        return {'storage_compatibility_mode': 'HCD_1'}
+    return {}
+
+
 def is_same_family_current_to_indev(origin, destination):
     """
     Within a version family it is useful to test that a prior release can upgrade to the indev version
@@ -237,7 +254,7 @@ indev_4_1_x = VersionMeta(name='indev_4_1_x', family=CASSANDRA_4_1, variant='ind
 current_4_1_x = VersionMeta(name='current_4_1_x', family=CASSANDRA_4_1, variant='current', version='4.1.11', min_proto_v=4, max_proto_v=5, java_versions=(8,11))
 
 indev_5_0_x = VersionMeta(name='indev_5_0_x', family=CASSANDRA_5_0, variant='indev', version='github:apache/cassandra-5.0', min_proto_v=4, max_proto_v=5, java_versions=(11,17))
-current_5_0_x = VersionMeta(name='current_5_0_x', family=CASSANDRA_5_0, variant='current', version='5.0.8', min_proto_v=4, max_proto_v=5, java_versions=(11,17))
+current_5_0_x = VersionMeta(name='current_5_0_x', family=CASSANDRA_5_0, variant='current', version='5.0.9', min_proto_v=4, max_proto_v=5, java_versions=(11,17))
 
 indev_6_0_x = VersionMeta(name='indev_6_0_x', family=CASSANDRA_6_0, variant='indev', version='github:apache/cassandra-6.0', min_proto_v=4, max_proto_v=5, java_versions=(11,17,21))
 current_6_0_x = VersionMeta(name='current_6_0_x', family=CASSANDRA_6_0, variant='current', version='6.0-alpha1', min_proto_v=4, max_proto_v=5, java_versions=(11,17,21))
