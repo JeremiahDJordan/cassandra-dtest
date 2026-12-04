@@ -576,6 +576,23 @@ class DseRollbackMixin(object):
 
         self.downgrade_to_version(target_meta, partial=True, nodes=(node1,))
 
+        # the rolled back node's own Paxos state, sstables and index files, before reads through several nodes can
+        # write to it
+        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
+        lwt_id = session.execute("SELECT id FROM system_schema.tables WHERE keyspace_name = 'ks' AND table_name = 'lwt'").one().id
+        rows = session.execute("SELECT cf_id, most_recent_commit_at FROM system.paxos")
+        assert len([row for row in rows if row.cf_id == lwt_id and row.most_recent_commit_at is not None]) == 10
+        session.cluster.shutdown()
+        node2.stop(wait_other_notice=True)
+        node3.stop(wait_other_notice=True)
+        self._assert_replica_rows(node1, vectors)
+        # a SERIAL quorum that needs the rolled back node's Paxos state
+        node3.start(wait_for_binary_proto=True)
+        session = self.patient_exclusive_cql_connection(node3, protocol_version=self.protocol_version)
+        self._assert_lwt_rows(session)
+        session.cluster.shutdown()
+        node2.start(wait_for_binary_proto=True)
+
         for node in (node1, node2, node3):
             session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
             assert_all(session, "SELECT k, v FROM ks.t", [[k, k] for k in range(20)], cl=ConsistencyLevel.ALL, ignore_order=True)
@@ -602,19 +619,6 @@ class DseRollbackMixin(object):
             if vectors:
                 assert_one(session, "SELECT k FROM ks.t ORDER BY e ANN OF [1.0, 5.0] LIMIT 1", [5])
             session.cluster.shutdown()
-
-        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
-        lwt_id = session.execute("SELECT id FROM system_schema.tables WHERE keyspace_name = 'ks' AND table_name = 'lwt'").one().id
-        assert len([row for row in session.execute("SELECT cf_id FROM system.paxos") if row.cf_id == lwt_id]) == 10
-        session.cluster.shutdown()
-
-        # a SERIAL quorum that needs the rolled back node's Paxos state, then that node's files alone
-        node2.stop(wait_other_notice=True)
-        session = self.patient_exclusive_cql_connection(node3, protocol_version=self.protocol_version)
-        self._assert_lwt_rows(session)
-        session.cluster.shutdown()
-        node3.stop(wait_other_notice=True)
-        self._assert_replica_rows(node1, vectors)
 
     def _assert_replica_rows(self, node, vectors):
         session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
