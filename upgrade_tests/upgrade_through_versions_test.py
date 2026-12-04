@@ -435,13 +435,13 @@ class TestUpgrade(Tester):
         is_cc = self.test_version_metas[0].family in CC_FAMILIES
         if is_cc:
             pass  # CC removed all UDF config options
-        elif cluster.version() >= '5.0':
+        elif cluster.cassandra_version() >= '5.0':
             cluster.set_configuration_options({'user_defined_functions_threads_enabled': 'true',
                                                'scripted_user_defined_functions_enabled': 'false'})
-        elif cluster.version() >= '3.0':
+        elif cluster.cassandra_version() >= '3.0':
             cluster.set_configuration_options({'enable_user_defined_functions': 'true',
                                                'enable_scripted_user_defined_functions': 'true'})
-        elif cluster.version() >= '2.2':
+        elif cluster.cassandra_version() >= '2.2':
             cluster.set_configuration_options({'enable_user_defined_functions': 'true'})
 
         if internode_ssl:
@@ -920,13 +920,13 @@ class BootstrapMixin(object):
         is_cc = self.test_version_metas[0].family in CC_FAMILIES
         if is_cc:
             pass  # CC removed all UDF config options
-        elif cluster.version() >= '5.0':
+        elif cluster.cassandra_version() >= '5.0':
             cluster.set_configuration_options({'user_defined_functions_threads_enabled': 'true',
                                                'scripted_user_defined_functions_enabled': 'false'})
-        elif cluster.version() >= '3.0':
+        elif cluster.cassandra_version() >= '3.0':
             cluster.set_configuration_options({'enable_user_defined_functions': 'true',
                                                'enable_scripted_user_defined_functions': 'true'})
-        elif cluster.version() >= '2.2':
+        elif cluster.cassandra_version() >= '2.2':
             cluster.set_configuration_options({'enable_user_defined_functions': 'true'})
 
         cluster.populate([2, 2])
