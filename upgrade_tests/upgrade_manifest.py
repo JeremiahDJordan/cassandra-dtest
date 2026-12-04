@@ -83,6 +83,18 @@ def upgrade_options(starting_meta, meta):
     return {}
 
 
+def unsupported_upgrade_reason(cls):
+    """
+    Why the upgrade tests of `cls` are skipped, or None. Converged core 5.0 has no DSE compatibility mode yet (HCD-608):
+    it can't load a DSE node's schema.
+    """
+    path = getattr(cls, 'UPGRADE_PATH', None)
+    metas = [path.starting_meta, path.upgrade_meta] if path else getattr(cls, 'test_version_metas', None) or []
+    if metas and metas[0].family in (DSE_5_1, DSE_6_8, DSE_6_9) and any(m.family == CC5 for m in metas[1:]):
+        return 'upgrades from DSE to converged core 5.0 need its DSE compatibility mode (HCD-608)'
+    return None
+
+
 def is_same_family_current_to_indev(origin, destination):
     """
     Within a version family it is useful to test that a prior release can upgrade to the indev version
