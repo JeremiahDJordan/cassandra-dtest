@@ -7,6 +7,7 @@ import zipfile
 
 from ccmlib.common import get_available_jdk_versions, get_jdk_version_int, update_java_version
 from ccmlib.dse.dse_cluster import DseCluster
+from ccmlib.dse.dse_node import DseNode
 
 from .upgrade_manifest import CC4, DSE_5_1, DSE_6_8, DSE_6_9
 
@@ -25,6 +26,12 @@ DSE_6_9_STALE_VERSION_HINT_ERROR = (r'IllegalArgumentException: serializedSize\(
 # a handshake line of DSE's debug.log: its time, the peer's address and the messaging version
 HANDSHAKE = re.compile(r'(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),\d+ .*Starting handshake with peer \([^,]*,/([0-9.]+)[^)]*\)'
                        r'.*handshake version: ([^,\s]+)')
+DSE_AUTH_CLASSES = {'authenticator': 'com.datastax.bdp.cassandra.auth.DseAuthenticator',
+                    'authorizer': 'com.datastax.bdp.cassandra.auth.DseAuthorizer',
+                    'role_manager': 'com.datastax.bdp.cassandra.auth.DseRoleManager'}
+CASSANDRA_AUTH_CLASSES = {'authenticator': 'PasswordAuthenticator',
+                          'authorizer': 'CassandraAuthorizer',
+                          'role_manager': 'CassandraRoleManager'}
 
 
 def _wait_for_hints_delivered(node, command, none_left, timeout=300):
@@ -290,3 +297,14 @@ def dse_to_cc4_ignore_log_patterns(metas):
     if metas and metas[0].family in (DSE_5_1, DSE_6_8, DSE_6_9) and any(m.family == CC4 for m in metas[1:]):
         return [DSE_CC4_FIRST_HANDSHAKE_ERROR]
     return []
+
+
+def set_auth_classes(cluster, node):
+    """
+    Runs a node of a cluster whose dse.yaml enables authentication on DSE's authentication classes on DSE, and on
+    PasswordAuthenticator, CassandraAuthorizer and CassandraRoleManager on converged core 5.0, as the upgrade from DSE
+    does.
+    """
+    if not cluster._dse_config_options.get('authentication_options', {}).get('enabled'):
+        return
+    node.set_configuration_options(DSE_AUTH_CLASSES if isinstance(node, DseNode) else CASSANDRA_AUTH_CLASSES)
