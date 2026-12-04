@@ -367,7 +367,7 @@ class TestUpgrade(Tester):
         if self.cluster.__class__ != meta_family_class:
             logger.info("changing cluster type to {} (from {} bc {})".format(meta_family_class, self.cluster.__class__, meta))
             self.cluster.__class__ = meta_family_class
-            self.cluster._cassandra_version = None
+            self.cluster._cassandra_version = self.cluster.dse_username = self.cluster.dse_password = self.cluster.opscenter = None
             return True
         return False
 
@@ -587,9 +587,9 @@ class TestUpgrade(Tester):
             node.watch_log_for("DRAINED")
             node.stop(wait_other_notice=False)
 
-        family_changed = self.reinit_cluster_for_family(version_meta)
+        self.reinit_cluster_for_family(version_meta)
         for node in nodes:
-            if family_changed:
+            if node.__class__ != self.cluster.getNodeClass():
                 old_conf = node.get_conf_dir()
                 node.__class__ = self.cluster.getNodeClass()
                 new_conf = node.get_conf_dir()
