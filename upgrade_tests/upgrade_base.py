@@ -11,7 +11,7 @@ from abc import ABCMeta
 
 from ccmlib.common import get_available_jdk_versions, get_jdk_version_int, get_version_from_build, is_win, update_java_version
 
-from .upgrade_manifest import CASSANDRA_4_0, get_cluster_class, upgrade_options
+from .upgrade_manifest import CASSANDRA_4_0, HCD_1, get_cluster_class, upgrade_options
 
 from dtest import Tester, create_ks
 
@@ -131,6 +131,11 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
 
         if extra_config_options:
             cluster.set_configuration_options(values=extra_config_options)
+
+        if self.UPGRADE_PATH.starting_meta.family == HCD_1:
+            # HCD 1.2 refuses a second index on a table and IN restrictions with more than 25 combinations by default
+            cluster.set_configuration_options(values={'guardrails': {'secondary_index_per_table_failure_threshold': -1,
+                                                                     'in_select_cartesian_product_failure_threshold': -1}})
 
         # XXX - improve when upgrade tests using authenticator|authorizer|role_manager are added and need values preserved/transformed
         default_auth_values = {'authenticator': 'AllowAllAuthenticator', 'authorizer': 'AllowAllAuthorizer', 'role_manager': 'CassandraRoleManager'}
