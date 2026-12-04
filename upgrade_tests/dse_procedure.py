@@ -8,14 +8,12 @@ import yaml
 
 from ccmlib import common
 from ccmlib.dse.dse_cluster import DseCluster
-from ccmlib.dse.dse_node import DseNode
 
-from .upgrade_manifest import DSE_6_9
+from .upgrade_manifest import DSE_6_9, DSE_MODES
 
 logger = logging.getLogger(__name__)
 
 GOSSIPING_PROPERTY_FILE_SNITCH = 'org.apache.cassandra.locator.GossipingPropertyFileSnitch'
-DSE_MODES = ('DSE_6_8', 'DSE_6_9')
 
 
 def _wait_for_hints_delivered(node, command, none_left, timeout=300):
@@ -42,34 +40,64 @@ def _drain_and_stop(node, stop_args):
     assert not hints, 'hints left on {} after the drain: {}'.format(node.name, hints)
 
 
-def stop_dse_node_for_upgrade(node, **stop_args):
+def stop_dse_nodes_for_upgrade(nodes, **stop_args):
     """
-    Stops a DSE node to start it on converged core 5.0, as the upgrade from DSE does: client requests off, its stored
-    batches replayed and its hints delivered, drained, and its commit log segments moved aside.
+    Stops DSE nodes to start them on converged core 5.0, as the upgrade from DSE does: client requests off, their stored
+    batches replayed and their hints delivered while they are all up, then each drained and its commit log segments
+    moved aside.
     """
-    node.nodetool('disablebinary')
-    node.nodetool('replaybatchlog')
-    _wait_for_hints_delivered(node, 'listendpointspendinghints', 'This node does not have hints for other endpoints')
-    _drain_and_stop(node, stop_args)
-    moved = _moved_dse_commit_log(node)
-    os.makedirs(moved, exist_ok=True)
-    for segment in _node_files(node, 'commitlogs/*'):
-        shutil.move(segment, moved)
+    for node in nodes:
+        node.nodetool('disablebinary')
+        node.nodetool('replaybatchlog')
+    for node in nodes:
+        _wait_for_hints_delivered(node, 'listendpointspendinghints', 'This node does not have hints for other endpoints')
+    for node in nodes:
+        _drain_and_stop(node, stop_args)
+        moved = _moved_dse_commit_log(node)
+        os.makedirs(moved, exist_ok=True)
+        for segment in _node_files(node, 'commitlogs/*'):
+            shutil.move(segment, moved)
 
 
-def stop_node_for_rollback_to_dse(node, **stop_args):
+def wait_for_hints_delivered(node):
     """
-    Stops a converged core 5.0 node in a DSE compatibility mode to start it on the DSE release it came from, as the
-    rollback does: client requests off, its hints delivered, drained, and the files DSE doesn't read deleted (commit log
-    segments, hints files, compaction controller configurations and saved caches).
+    Waits until a converged core 5.0 node holds no hints for any node.
     """
-    node.nodetool('disablebinary')
     _wait_for_hints_delivered(node, 'listpendinghints', 'This node does not have any pending hints')
-    _drain_and_stop(node, stop_args)
-    txn_logs = _node_files(node, 'data*/**/*_txn_*.log')
-    assert not txn_logs, 'transaction logs left on {} after the drain: {}'.format(node.name, txn_logs)
-    for f in _node_files(node, 'commitlogs/*', 'hints/*', 'metadata/*-controller-config.JSON', 'saved_caches/*'):
-        os.remove(f)
+
+
+def repair_after_upgrade(cluster, timeout=120):
+    """
+    Repairs the cluster once every node runs in NONE and they agree on one schema version, as the upgrade from DSE ends.
+    """
+    node = cluster.nodelist()[0]
+    deadline = time.time() + timeout
+    while True:
+        versions = re.findall(r'^\s+[0-9a-f-]{36}: \[', node.nodetool('describecluster')[0], re.M)
+        if len(versions) == 1:
+            break
+        if time.time() > deadline:
+            raise AssertionError('{} schema versions after {} s'.format(len(versions), timeout))
+        time.sleep(1)
+    node.nodetool('repair -full')
+
+
+def stop_nodes_for_rollback_to_dse(nodes, **stop_args):
+    """
+    Stops converged core 5.0 nodes in a DSE compatibility mode to start them on the DSE release they came from, as the
+    rollback does: client requests off and their hints delivered while they are all up, then each drained and the files
+    DSE doesn't read deleted (commit log segments, hints files, compaction controller configurations and saved caches).
+    """
+    for node in nodes:
+        node.nodetool('disablebinary')
+    for node in nodes:
+        wait_for_hints_delivered(node)
+    for node in nodes:
+        _drain_and_stop(node, stop_args)
+        txn_logs = _node_files(node, 'data*/**/*_txn_*.log')
+        assert not txn_logs, 'transaction logs left on {} after the drain: {}'.format(node.name, txn_logs)
+        for f in _node_files(node, 'commitlogs/*', 'hints/*', 'metadata/*-controller-config.JSON', 'saved_caches/*'):
+            os.remove(f)
 
 
 def dse_snitch_location(cluster, node):
@@ -95,7 +123,7 @@ def set_dse_location(node, location):
     with open(properties, 'w') as f:
         f.write('dc={}\nrack={}\n'.format(*location))
     node.set_configuration_options({'endpoint_snitch': GOSSIPING_PROPERTY_FILE_SNITCH})
-    node.set_environment_variable('JVM_EXTRA_OPTS', '-Dcassandra-rackdc.properties=file://' + properties)
+    node.set_environment_variable('JVM_EXTRA_OPTS', '{} -Dcassandra-rackdc.properties=file://{}'.format(os.environ.get('JVM_EXTRA_OPTS', ''), properties).strip())
 
 
 def set_dse_internode_ssl(cluster, meta):
@@ -128,14 +156,10 @@ def _moved_dse_commit_log(node):
 
 def changes_refused(cluster):
     """
-    Whether the upgrade from DSE forbids schema changes and TRUNCATE in the cluster: while DSE nodes and upgraded nodes
-    are mixed, and while a node runs in DSE_6_8 or DSE_6_9, or in UPGRADING after one (it keeps DSE's commit log segments
-    the upgrade moved aside).
+    Whether the upgrade from DSE forbids schema changes and TRUNCATE in the cluster: while a node runs in DSE_6_8 or
+    DSE_6_9, or in UPGRADING after one (it keeps DSE's commit log segments the upgrade moved aside).
     """
-    nodes = cluster.nodelist()
-    if any(isinstance(node, DseNode) for node in nodes):
-        return not all(isinstance(node, DseNode) for node in nodes)
-    for node in nodes:
+    for node in cluster.nodelist():
         with open(os.path.join(node.get_conf_dir(), common.CASSANDRA_CONF)) as f:
             mode = (yaml.safe_load(f) or {}).get('storage_compatibility_mode')
         if mode in DSE_MODES or (mode == 'UPGRADING' and os.path.isdir(_moved_dse_commit_log(node))):

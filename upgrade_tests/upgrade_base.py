@@ -14,8 +14,8 @@ from ccmlib.common import get_available_jdk_versions, get_jdk_version_int, get_v
 from cassandra import ConsistencyLevel
 from cassandra.query import SimpleStatement
 
-from .dse_procedure import changes_refused, set_dse_nodesync, stop_dse_node_for_upgrade
-from .upgrade_manifest import CASSANDRA_4_0, DSE_FAMILIES, HCD_1, get_cluster_class, upgrade_options
+from .dse_procedure import changes_refused, set_dse_nodesync, stop_dse_nodes_for_upgrade
+from .upgrade_manifest import CASSANDRA_4_0, HCD_1, dse_mode_path, get_cluster_class, upgrade_options
 
 from dtest import Tester, create_ks
 
@@ -179,8 +179,8 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
 
         # stop the nodes, this can fail due to https://issues.apache.org/jira/browse/CASSANDRA-8220 on MacOS
         # for the tests that run against 2.0. You will need to run those in Linux.
-        if self.UPGRADE_PATH.starting_meta.family in DSE_FAMILIES:
-            stop_dse_node_for_upgrade(node1, gently=True)
+        if self.is_dse_mode_path():
+            stop_dse_nodes_for_upgrade([node1], gently=True)
         else:
             node1.drain()
             node1.stop(gently=True)
@@ -279,8 +279,11 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
         for row in list(session.execute(select)):
             session.execute(delete, tuple(row[k] for k in keys) if isinstance(row, dict) else tuple(row))
 
+    def is_dse_mode_path(self):
+        return dse_mode_path(self.UPGRADE_PATH.starting_meta, self.UPGRADE_PATH.upgrade_meta)
+
     def skip_from_dse(self, reason):
-        if self.UPGRADE_PATH.starting_meta.family in DSE_FAMILIES:
+        if self.is_dse_mode_path():
             pytest.skip(reason)
 
     def get_version(self):
@@ -332,6 +335,7 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
             self.cluster.__class__ = meta_family_class
             # todo – move to `Cluster.reinit()` (so subclasses can reinit their own fields)
             self.cluster._cassandra_version = self.cluster.dse_username = self.cluster.dse_password = self.cluster.opscenter = None
-            set_dse_nodesync(self.cluster)
+            if self.is_dse_mode_path():
+                set_dse_nodesync(self.cluster)
             return True
         return False
