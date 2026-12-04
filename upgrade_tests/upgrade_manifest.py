@@ -313,7 +313,7 @@ MANIFEST = {
 # DOWNGRADE_MANIFEST maps a VersionMeta to a list of VersionMeta's representing supported downgrades.
 # Used for testing that a cluster can be downgraded from a newer version to an older one while preserving data.
 DOWNGRADE_MANIFEST = {
-    indev_cc5: [indev_cc4],
+    indev_cc5: [indev_cc4, current_dse_6_8, current_dse_6_9],
 }
 
 def _have_common_proto(origin_meta, destination_meta):

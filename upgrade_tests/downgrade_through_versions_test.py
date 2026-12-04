@@ -17,8 +17,10 @@ from cassandra.query import SimpleStatement
 
 from dtest import Tester
 from tools.misc import generate_ssl_stores
+from .dse_procedure import (dse_snitch_location, set_dse_internode_ssl, set_dse_location,
+                            stop_dse_node_for_upgrade, stop_node_for_rollback_to_dse)
 from .upgrade_manifest import (build_downgrade_pairs,
-                               CC4, CC5, HCD_1, HCD_2,
+                               CC4, CC5, DSE_FAMILIES, HCD_1, HCD_2,
                                get_cluster_class, upgrade_options)
 from .upgrade_through_versions_test import (data_writer, data_checker,
                                             counter_incrementer, counter_checker)
@@ -34,15 +36,24 @@ CC5_CONFIG_OPTIONS_TO_PRUNE = [
     'storage_compatibility_mode',
 ]
 
+# Options of a converged core 5.0 node from DSE that DSE doesn't take: it runs its own snitch, and the cluster's internode
+# encryption options are in DSE's form.
+DSE_ROLLBACK_OPTIONS_TO_PRUNE = [
+    'storage_compatibility_mode',
+    'paxos_variant',
+    'endpoint_snitch',
+    'server_encryption_options',
+]
+
 
 @pytest.mark.upgrade_test
 @pytest.mark.resource_intensive
 class TestDowngrade(Tester):
     """
-    Downgrades a 3-node Murmur3Partitioner cluster from CC5 to CC4.
+    Downgrades a 3-node Murmur3Partitioner cluster from CC5 to CC4 or DSE.
     Verifies data written on CC5 is preserved after downgrade.
-    The cluster starts on CC4 and is upgraded to CC5 in the storage compatibility mode of that upgrade, which is where
-    a rollback starts from.
+    The cluster starts on CC4 or DSE and is upgraded to CC5 in the storage compatibility mode of that upgrade, which is
+    where a rollback starts from.
     """
     test_version_metas = None  # set on init to know which versions to use
     subprocs = None
@@ -64,7 +75,7 @@ class TestDowngrade(Tester):
         if self.cluster.__class__ != meta_family_class:
             logger.info("changing cluster type to {} (from {} bc {})".format(meta_family_class, self.cluster.__class__, meta))
             self.cluster.__class__ = meta_family_class
-            self.cluster._cassandra_version = None
+            self.cluster._cassandra_version = self.cluster.dse_username = self.cluster.dse_password = self.cluster.opscenter = None
             return True
         return False
 
@@ -133,6 +144,8 @@ class TestDowngrade(Tester):
             logger.debug("***using internode ssl***")
             generate_ssl_stores(self.fixture_dtest_setup.test_path)
             self.cluster.enable_internode_ssl(self.fixture_dtest_setup.test_path)
+            if self.test_version_metas[1].family in DSE_FAMILIES:
+                set_dse_internode_ssl(self.cluster, self.test_version_metas[1])
 
         logger.debug('Creating cluster (%s)' % self.test_version_metas[1].version)
         cluster.populate(3)
@@ -141,13 +154,14 @@ class TestDowngrade(Tester):
 
         for i, node in enumerate(cluster.nodelist(), 1):
             setattr(self, 'node' + str(i), node)
+        self.dse_location = dse_snitch_location(cluster, self.node1) if self.test_version_metas[1].family in DSE_FAMILIES else None
 
         if rolling:
             self._create_schema_for_rolling()
         else:
             self._create_schema()
 
-        self.upgrade_to_starting_version()
+        self.upgrade_to_starting_version(internode_ssl=internode_ssl)
 
         self._log_current_ver(self.test_version_metas[0])
 
@@ -212,17 +226,22 @@ class TestDowngrade(Tester):
             nodes = self.cluster.nodelist()
 
         self.install_nodetool_legacy_parsing()
+        to_dse = version_meta.family in DSE_FAMILIES
         for node in nodes:
-            logger.debug('Flushing node: ' + node.name)
-            node.nodetool('flush')
-            logger.debug('Shutting down node: ' + node.name)
-            node.drain()
-            node.watch_log_for("DRAINED")
-            node.stop(wait_other_notice=False)
+            if to_dse:
+                logger.debug('Shutting down node: ' + node.name)
+                stop_node_for_rollback_to_dse(node, wait_other_notice=False)
+            else:
+                logger.debug('Flushing node: ' + node.name)
+                node.nodetool('flush')
+                logger.debug('Shutting down node: ' + node.name)
+                node.drain()
+                node.watch_log_for("DRAINED")
+                node.stop(wait_other_notice=False)
 
-        family_changed = self.reinit_cluster_for_family(version_meta)
+        self.reinit_cluster_for_family(version_meta)
         for node in nodes:
-            if family_changed:
+            if node.__class__ != self.cluster.getNodeClass():
                 old_conf = node.get_conf_dir()
                 node.__class__ = self.cluster.getNodeClass()
                 new_conf = node.get_conf_dir()
@@ -232,10 +251,10 @@ class TestDowngrade(Tester):
             self.install_legacy_parsing(node)
             logger.debug("Set new cassandra dir for %s: %s" % (node.name, node.get_install_dir()))
 
-            # Prune CC5-specific config options before starting on CC4
+            # Prune CC5-specific config options before starting on CC4 or DSE
             self._prune_config_for_downgrade(node, version_meta)
 
-            if internode_ssl:
+            if internode_ssl and not to_dse:
                 node.set_configuration_options({'server_encryption_options': {'enabled': True, 'enable_legacy_ssl_storage_port': True}})
 
         self.cluster._Cluster__update_topology_files()
@@ -246,18 +265,30 @@ class TestDowngrade(Tester):
             node.start(wait_other_notice=400, wait_for_binary_proto=True,
                        jvm_args=['-Dcassandra.disable_max_protocol_auto_override=true'])
 
-    def upgrade_to_starting_version(self):
+    def upgrade_to_starting_version(self, internode_ssl=False):
         """
         Upgrades the nodes, a node at a time, to the version the cluster is rolled back from.
         """
         starting_meta, target_meta = self.test_version_metas
+        from_dse = target_meta.family in DSE_FAMILIES
         self.reinit_cluster_for_family(starting_meta)
         for node in self.cluster.nodelist():
-            node.drain()
-            node.stop(wait_other_notice=False)
+            if from_dse:
+                stop_dse_node_for_upgrade(node, wait_other_notice=False)
+                old_conf = node.get_conf_dir()
+                node.__class__ = self.cluster.getNodeClass()
+                if not os.path.exists(node.get_conf_dir()):
+                    shutil.copytree(old_conf, node.get_conf_dir())
+            else:
+                node.drain()
+                node.stop(wait_other_notice=False)
             node.set_install_dir(version=starting_meta.version)
             self.install_legacy_parsing(node)
             node.set_configuration_options(upgrade_options(target_meta, starting_meta))
+            if from_dse:
+                if internode_ssl:
+                    node.set_configuration_options({'server_encryption_options': {'enabled': True, 'enable_legacy_ssl_storage_port': True}})
+                set_dse_location(node, self.dse_location)
             logger.debug('Starting %s on %s' % (node.name, starting_meta.version))
             node.start(wait_other_notice=400, wait_for_binary_proto=True)
 
@@ -265,6 +296,10 @@ class TestDowngrade(Tester):
         """
         Remove config options from node's cassandra.yaml that the target version doesn't understand.
         """
+        if target_meta.family in DSE_FAMILIES:
+            node.set_configuration_options({opt: None for opt in DSE_ROLLBACK_OPTIONS_TO_PRUNE}, delete_empty=True)
+            node.set_environment_variable('JVM_EXTRA_OPTS', '')
+            return
         for opt in CC5_CONFIG_OPTIONS_TO_PRUNE:
             node.set_configuration_options({opt: None})
 
