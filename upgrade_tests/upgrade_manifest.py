@@ -72,8 +72,8 @@ def upgrade_options(starting_meta, meta):
     """
     The configuration options of a node on `meta` in a cluster that started on `starting_meta`. Converged core 5.0 runs
     in the storage_compatibility_mode of the upgrade path until every node runs it: CASSANDRA_4 from Apache Cassandra
-    4.0 and 4.1, CASSANDRA_5 from Apache Cassandra 5.0 and HCD_1 from converged core 4.0 and HCD 1, without HCD's
-    guardrails options, which 5.0 doesn't take.
+    4.0 and 4.1, CASSANDRA_5 from Apache Cassandra 5.0, HCD_1 from converged core 4.0 and HCD 1, without HCD's
+    guardrails options, which 5.0 doesn't take, and DSE_6_8 or DSE_6_9 from DSE 6.8 or 6.9, with DSE's Paxos variant.
     """
     if meta.family != CC5:
         return {}
@@ -83,19 +83,11 @@ def upgrade_options(starting_meta, meta):
         return {'storage_compatibility_mode': 'CASSANDRA_5'}
     if starting_meta.family in (CC4, HCD_1):
         return {'storage_compatibility_mode': 'HCD_1', 'guardrails': None}
+    if starting_meta.family == DSE_6_8:
+        return {'storage_compatibility_mode': 'DSE_6_8', 'paxos_variant': 'v1'}
+    if starting_meta.family == DSE_6_9:
+        return {'storage_compatibility_mode': 'DSE_6_9', 'paxos_variant': 'v1'}
     return {}
-
-
-def unsupported_upgrade_reason(cls):
-    """
-    Why the upgrade tests of `cls` are skipped, or None. Converged core 5.0 has no DSE compatibility mode yet (HCD-608):
-    it can't load a DSE node's schema.
-    """
-    path = getattr(cls, 'UPGRADE_PATH', None)
-    metas = [path.starting_meta, path.upgrade_meta] if path else getattr(cls, 'test_version_metas', None) or []
-    if metas and metas[0].family in (DSE_5_1, DSE_6_8, DSE_6_9) and any(m.family == CC5 for m in metas[1:]):
-        return 'upgrades from DSE to converged core 5.0 need its DSE compatibility mode (HCD-608)'
-    return None
 
 
 def is_same_family_current_to_indev(origin, destination):
