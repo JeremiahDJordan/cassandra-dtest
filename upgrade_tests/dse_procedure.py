@@ -46,6 +46,13 @@ def _wait_for_hints_delivered(node, command, none_left, timeout=300):
         time.sleep(1)
 
 
+def wait_for_dse_hints_delivered(node):
+    """
+    Waits until a DSE node holds no hints for the other nodes.
+    """
+    _wait_for_hints_delivered(node, 'listendpointspendinghints', 'This node does not have hints for other endpoints')
+
+
 def _node_files(node, *patterns):
     return [f for p in patterns for f in glob.glob(os.path.join(node.get_path(), p), recursive=True) if os.path.isfile(f)]
 
@@ -69,7 +76,7 @@ def stop_dse_nodes_for_upgrade(nodes, **stop_args):
         node.nodetool('disablebinary')
         node.nodetool('replaybatchlog')
     for node in nodes:
-        _wait_for_hints_delivered(node, 'listendpointspendinghints', 'This node does not have hints for other endpoints')
+        wait_for_dse_hints_delivered(node)
     for node in nodes:
         _drain_and_stop(node, stop_args)
         moved = _moved_dse_commit_log(node)
