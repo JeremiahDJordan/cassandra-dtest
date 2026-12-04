@@ -26,7 +26,7 @@ from .dse_procedure import (dse_snitch_location, set_dse_internode_ssl, set_dse_
 from .upgrade_manifest import (build_upgrade_pairs, jdk_compatible_steps,
                                current_4_0_x, current_4_1_x, current_5_0_x,
                                indev_trunk,
-                               CASSANDRA_4_0, CASSANDRA_5_0,
+                               CASSANDRA_5_0,
                                CC4, CC5, DSE_FAMILIES, HCD_1, HCD_2,
                                get_cluster_class, upgrade_options,
                                RUN_STATIC_UPGRADE_MATRIX, CURRENT_JAVA_VERSION)
@@ -610,7 +610,7 @@ class TestUpgrade(Tester):
             node.set_install_dir(version=version_meta.version)
             self.install_legacy_parsing(node)
             logger.debug("Set new cassandra dir for %s: %s" % (node.name, node.get_install_dir()))
-            if internode_ssl and (LooseVersion(version_meta.family) >= CASSANDRA_4_0):
+            if internode_ssl and node.get_cassandra_version() >= '4.0':
                 node.set_configuration_options({'server_encryption_options': {'enabled': True, 'enable_legacy_ssl_storage_port': True}})
 
             if LooseVersion(version_meta.family) >= CASSANDRA_5_0 or node.is_converged_core():
