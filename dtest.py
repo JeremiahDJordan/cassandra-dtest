@@ -556,15 +556,15 @@ def hack_legacy_parsing(node):
     else:
         # assume raw path
         nodetool = node
-    with open(nodetool, 'r+') as fd:
+    with open(nodetool, 'r') as fd:
         contents = fd.readlines()
-        if "legacy" in contents[len(contents)-6]:
-            logger.debug("nodetool already hacked")
-        elif not contents[len(contents)-5].endswith('\\\n'):
-            logger.debug("version does not appear to need hacking")
-        else:
-            contents.insert(len(contents)-5, "      -Dcom.sun.jndi.rmiURLParsing=legacy \\\n")
-            fd.seek(0)
+    if "legacy" in contents[len(contents)-6]:
+        logger.debug("nodetool already hacked")
+    elif not contents[len(contents)-5].endswith('\\\n'):
+        logger.debug("version does not appear to need hacking")
+    else:
+        contents.insert(len(contents)-5, "      -Dcom.sun.jndi.rmiURLParsing=legacy \\\n")
+        with open(nodetool, 'r+') as fd:
             fd.writelines(contents)
 
 def needs_cms_initialize(cluster):
