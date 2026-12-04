@@ -13,7 +13,8 @@ import uuid
 from collections import defaultdict
 from multiprocessing import Process, Queue
 
-from cassandra import ConsistencyLevel, WriteTimeout
+from cassandra import AuthenticationFailed, ConsistencyLevel, InvalidRequest, Unauthorized, WriteTimeout
+from cassandra.cluster import NoHostAvailable
 from cassandra.query import BatchStatement, BatchType, SimpleStatement
 
 from dtest import Tester
@@ -21,9 +22,9 @@ from tools.assertions import assert_all, assert_one
 from tools.misc import generate_ssl_stores
 from .dse_procedure import (DSE_6_9_STALE_VERSION_HINT_ERROR, DSE_JVM_OPTIONS, assert_no_transaction_logs,
                             dse_snitch_location, prepare_files_for_rollback_to_dse,
-                            restart_after_rollback_to_dse_6_9, set_dse_internode_ssl, set_dse_location, set_dse_nodesync,
-                            set_jvm_options, stop_dse_nodes_for_upgrade, stop_nodes_for_rollback_to_dse,
-                            wait_for_hints_delivered, wait_for_hints_files_gone)
+                            restart_after_rollback_to_dse_6_9, set_auth_classes, set_dse_internode_ssl,
+                            set_dse_location, set_dse_nodesync, set_jvm_options, stop_dse_nodes_for_upgrade,
+                            stop_nodes_for_rollback_to_dse, wait_for_hints_delivered, wait_for_hints_files_gone)
 from .upgrade_manifest import (build_downgrade_pairs,
                                CC4, CC5, DSE_6_9, HCD_1, HCD_2, dse_mode_path,
                                get_cluster_class, upgrade_options)
@@ -323,6 +324,7 @@ class TestDowngrade(Tester):
                 if internode_ssl:
                     node.set_configuration_options({'server_encryption_options': {'enabled': True, 'enable_legacy_ssl_storage_port': True}})
                 set_dse_location(node, self.dse_location)
+                set_auth_classes(self.cluster, node)
             logger.debug('Starting %s on %s' % (node.name, starting_meta.version))
             node.start(wait_other_notice=400, wait_for_binary_proto=True)
 
@@ -333,6 +335,7 @@ class TestDowngrade(Tester):
         if self.is_dse_mode_path():
             node.set_configuration_options({opt: None for opt in DSE_ROLLBACK_OPTIONS_TO_PRUNE}, delete_empty=True)
             set_jvm_options([node], *DSE_JVM_OPTIONS)
+            set_auth_classes(self.cluster, node)
             return
         for opt in CC5_CONFIG_OPTIONS_TO_PRUNE:
             node.set_configuration_options({opt: None})
@@ -741,6 +744,111 @@ class DseRollbackMixin(object):
     def _assert_lwt_rows(self, session):
         for k in range(10):
             assert_one(session, "SELECT k, v FROM ks.lwt WHERE k = {}".format(k), [k, k + 1], cl=ConsistencyLevel.SERIAL)
+
+    def test_rollback_with_auth_changes(self):
+        """
+        With DSE's internal authentication and authorization, roles and grants made on a node in the DSE mode and on DSE
+        nodes while they are mixed apply on every node, and stay after the node is rolled back to DSE. A MODIFY granted
+        on the node in the DSE mode lets DSE nodes write and truncate; GRANT ALL there grants nothing DSE doesn't read.
+        """
+        self.prepare()
+        cluster = self.cluster
+        # no auth caches, so that each change applies at once on every node
+        cluster.set_configuration_options({'roles_validity_in_ms': 0, 'permissions_validity_in_ms': 0})
+        cluster.set_dse_configuration_options({'authentication_options': {'enabled': True, 'default_scheme': 'internal'},
+                                               'authorization_options': {'enabled': True}})
+        cluster.populate(3)
+        set_jvm_options(cluster.nodelist(), *DSE_JVM_OPTIONS)
+        [node.start(use_jna=True, wait_for_binary_proto=True) for node in cluster.nodelist()]
+        node1, node2, node3 = cluster.nodelist()
+        self.dse_location = dse_snitch_location(cluster, node1)
+
+        session = self._superuser_session(node1)
+        session.execute("ALTER KEYSPACE system_auth WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
+        session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
+        session.execute("CREATE TABLE ks.t (k int PRIMARY KEY, v int)")
+        session.execute("CREATE TABLE ks.u (k int PRIMARY KEY, v int)")
+        session.execute("CREATE ROLE dse_user WITH PASSWORD = 'dse_user' AND LOGIN = true")
+        session.execute("GRANT SELECT ON ks.t TO dse_user")
+        session.cluster.shutdown()
+        node1.nodetool('repair -full system_auth')
+
+        self.upgrade_to_starting_version(nodes=[node1])
+
+        session = self._superuser_session(node1)
+        for statement in ["CREATE ROLE ml_user WITH PASSWORD = 'ml_user' AND LOGIN = true",
+                          "CREATE ROLE ml_readers",
+                          "GRANT ml_readers TO ml_user",
+                          "GRANT SELECT ON ks.t TO ml_readers",
+                          "GRANT MODIFY ON ks.t TO ml_user",
+                          "GRANT ALL ON ks.u TO ml_user",
+                          "GRANT MODIFY ON ks.t TO dse_user",
+                          "CREATE ROLE ml_dropped WITH PASSWORD = 'ml_dropped' AND LOGIN = true",
+                          "GRANT SELECT ON ks.u TO ml_dropped",
+                          "DROP ROLE ml_dropped"]:
+            session.execute(statement)
+        with pytest.raises(InvalidRequest, match='Granting UNMASK and SELECT_MASKED is refused'):
+            session.execute("GRANT UNMASK ON ks.u TO ml_user")
+        session.cluster.shutdown()
+        session = self._superuser_session(node2)
+        session.execute("CREATE ROLE dse_user2 WITH PASSWORD = 'dse_user2' AND LOGIN = true")
+        session.execute("GRANT SELECT, MODIFY ON ks.u TO dse_user2")
+        session.cluster.shutdown()
+
+        for node in (node1, node2, node3):
+            self._assert_access(node, 'ml_user', allowed=["SELECT * FROM ks.t", "INSERT INTO ks.t (k, v) VALUES (1, 1)",
+                                                          "SELECT * FROM ks.u", "INSERT INTO ks.u (k, v) VALUES (1, 1)"])
+            self._assert_access(node, 'dse_user', allowed=["SELECT * FROM ks.t", "INSERT INTO ks.t (k, v) VALUES (2, 2)"],
+                                refused=["SELECT * FROM ks.u"])
+            self._assert_access(node, 'dse_user2', allowed=["SELECT * FROM ks.u", "INSERT INTO ks.u (k, v) VALUES (2, 2)"],
+                                refused=["SELECT * FROM ks.t"])
+            self._assert_login_refused(node, 'ml_dropped')
+
+        session = self._superuser_session(node1)
+        session.execute("REVOKE MODIFY ON ks.t FROM ml_user")
+        session.execute("REVOKE ml_readers FROM ml_user")
+        session.cluster.shutdown()
+        session = self._superuser_session(node3)
+        session.execute("REVOKE MODIFY ON ks.u FROM dse_user2")
+        session.cluster.shutdown()
+        for node in (node1, node2, node3):
+            self._assert_access(node, 'ml_user', allowed=["SELECT * FROM ks.u"], refused=["SELECT * FROM ks.t", "INSERT INTO ks.t (k, v) VALUES (1, 1)"])
+            self._assert_access(node, 'dse_user2', allowed=["SELECT * FROM ks.u"], refused=["INSERT INTO ks.u (k, v) VALUES (3, 3)"])
+
+        self.downgrade_to_version(self.test_version_metas[1], partial=True, nodes=(node1,))
+        if self.test_version_metas[1].family == DSE_6_9:
+            restart_after_rollback_to_dse_6_9(cluster, [node1])
+
+        for node in (node1, node2, node3):
+            self._assert_access(node, 'ml_user', allowed=["SELECT * FROM ks.u", "INSERT INTO ks.u (k, v) VALUES (4, 4)"],
+                                refused=["SELECT * FROM ks.t", "INSERT INTO ks.t (k, v) VALUES (4, 4)"])
+            self._assert_access(node, 'dse_user', allowed=["INSERT INTO ks.t (k, v) VALUES (5, 5)"], refused=["SELECT * FROM ks.u"])
+            self._assert_access(node, 'dse_user2', allowed=["SELECT * FROM ks.u"], refused=["INSERT INTO ks.u (k, v) VALUES (5, 5)"])
+            session = self._superuser_session(node)
+            permissions = {(row.role, row.resource, row.permission) for row in session.execute("LIST ALL PERMISSIONS")}
+            assert ('ml_user', '<table ks.u>', 'MODIFY') in permissions
+            assert not [p for p in permissions if p[0] == 'ml_dropped']
+            session.cluster.shutdown()
+            self._assert_login_refused(node, 'ml_dropped')
+        self._assert_access(node1, 'ml_user', allowed=["TRUNCATE ks.u"])
+        self._assert_access(node2, 'dse_user', allowed=["TRUNCATE ks.t"])
+
+    def _superuser_session(self, node):
+        return self.patient_exclusive_cql_connection(node, user='cassandra', password='cassandra', protocol_version=self.protocol_version)
+
+    def _assert_login_refused(self, node, role):
+        with pytest.raises(NoHostAvailable) as e:
+            self.patient_exclusive_cql_connection(node, user=role, password=role, timeout=5, protocol_version=self.protocol_version)
+        assert e.value.errors and all(isinstance(error, AuthenticationFailed) for error in e.value.errors.values()), e.value.errors
+
+    def _assert_access(self, node, role, allowed=(), refused=()):
+        session = self.patient_exclusive_cql_connection(node, user=role, password=role, protocol_version=self.protocol_version)
+        for query in allowed:
+            session.execute(query)
+        for query in refused:
+            with pytest.raises(Unauthorized):
+                session.execute(query)
+        session.cluster.shutdown()
 
 
 def create_downgrade_class(clsname, version_metas, protocol_version, extra_config=None):
