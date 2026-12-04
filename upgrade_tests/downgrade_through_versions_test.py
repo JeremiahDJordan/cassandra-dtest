@@ -19,7 +19,7 @@ from dtest import Tester
 from tools.misc import generate_ssl_stores
 from .upgrade_manifest import (build_downgrade_pairs,
                                CC4, CC5, HCD_1, HCD_2,
-                               get_cluster_class)
+                               get_cluster_class, upgrade_options)
 from .upgrade_through_versions_test import (data_writer, data_checker,
                                             counter_incrementer, counter_checker)
 
@@ -41,6 +41,8 @@ class TestDowngrade(Tester):
     """
     Downgrades a 3-node Murmur3Partitioner cluster from CC5 to CC4.
     Verifies data written on CC5 is preserved after downgrade.
+    The cluster starts on CC4 and is upgraded to CC5 in the storage compatibility mode of that upgrade, which is where
+    a rollback starts from.
     """
     test_version_metas = None  # set on init to know which versions to use
     subprocs = None
@@ -73,12 +75,12 @@ class TestDowngrade(Tester):
         if len(self.test_version_metas) < 2:
             pytest.skip("Skipping downgrade test, not enough versions: {}".format(self.test_version_metas))
 
-        starting_meta = self.test_version_metas[0]
+        target_meta = self.test_version_metas[1]
         logger.debug("Downgrade test beginning, setting CASSANDRA_VERSION to {}, and jdk to {}.".format(
-            starting_meta.version, starting_meta.java_version))
+            target_meta.version, target_meta.java_version))
         cluster = self.cluster
-        self.reinit_cluster_for_family(starting_meta)
-        cluster.set_install_dir(version=starting_meta.version)
+        self.reinit_cluster_for_family(target_meta)
+        cluster.set_install_dir(version=target_meta.version)
         self.install_nodetool_legacy_parsing()
         self.fixture_dtest_setup.reinitialize_cluster_for_different_version()
         logger.debug("Versions to test (%s): %s" % (type(self), str([v.version for v in self.test_version_metas])))
@@ -132,7 +134,7 @@ class TestDowngrade(Tester):
             generate_ssl_stores(self.fixture_dtest_setup.test_path)
             self.cluster.enable_internode_ssl(self.fixture_dtest_setup.test_path)
 
-        logger.debug('Creating cluster (%s)' % self.test_version_metas[0].version)
+        logger.debug('Creating cluster (%s)' % self.test_version_metas[1].version)
         cluster.populate(3)
 
         [node.start(use_jna=True, wait_for_binary_proto=True) for node in cluster.nodelist()]
@@ -144,6 +146,8 @@ class TestDowngrade(Tester):
             self._create_schema_for_rolling()
         else:
             self._create_schema()
+
+        self.upgrade_to_starting_version()
 
         self._log_current_ver(self.test_version_metas[0])
 
@@ -241,6 +245,21 @@ class TestDowngrade(Tester):
             node.set_log_level("INFO")
             node.start(wait_other_notice=400, wait_for_binary_proto=True,
                        jvm_args=['-Dcassandra.disable_max_protocol_auto_override=true'])
+
+    def upgrade_to_starting_version(self):
+        """
+        Upgrades the nodes, a node at a time, to the version the cluster is rolled back from.
+        """
+        starting_meta, target_meta = self.test_version_metas
+        self.reinit_cluster_for_family(starting_meta)
+        for node in self.cluster.nodelist():
+            node.drain()
+            node.stop(wait_other_notice=False)
+            node.set_install_dir(version=starting_meta.version)
+            self.install_legacy_parsing(node)
+            node.set_configuration_options(upgrade_options(target_meta, starting_meta))
+            logger.debug('Starting %s on %s' % (node.name, starting_meta.version))
+            node.start(wait_other_notice=400, wait_for_binary_proto=True)
 
     def _prune_config_for_downgrade(self, node, target_meta):
         """
