@@ -64,7 +64,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE users")
+            self.truncate(cursor, "users")
 
             # Inserts
             cursor.execute("INSERT INTO users (userid, firstname, lastname, age) VALUES (550e8400-e29b-41d4-a716-446655440000, 'Frodo', 'Baggins', 32)")
@@ -113,7 +113,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE maps")
+            self.truncate(cursor, "maps")
 
             # Insert more than the max, which is 65535
             for i in range(70000):
@@ -141,7 +141,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE users")
+            self.truncate(cursor, "users")
 
             # Inserts
             cursor.execute("INSERT INTO users (userid, firstname, lastname, age) VALUES (550e8400-e29b-41d4-a716-446655440000, 'Frodo', 'Baggins', 32)")
@@ -189,7 +189,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE clicks")
+            self.truncate(cursor, "clicks")
 
             # Inserts
             cursor.execute("INSERT INTO clicks (userid, url, time) VALUES (550e8400-e29b-41d4-a716-446655440000, 'http://foo.bar', 42)")
@@ -228,7 +228,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE connections")
+            self.truncate(cursor, "connections")
 
             # Inserts
             cursor.execute("INSERT INTO connections (userid, ip, port, time) VALUES (550e8400-e29b-41d4-a716-446655440000, '192.168.0.1', 80, 42)")
@@ -287,7 +287,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE timeline")
+            self.truncate(cursor, "timeline")
 
             frodo_id = UUID('550e8400-e29b-41d4-a716-446655440000')
             sam_id = UUID('f47ac10b-58cc-4372-a567-0e02b2c3d479')
@@ -326,7 +326,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE clicks")
+            self.truncate(cursor, "clicks")
 
             # Inserts
             for id in range(0, 100):
@@ -353,7 +353,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE clicks")
+            self.truncate(cursor, "clicks")
 
             # Inserts
             for id in range(0, 100):
@@ -381,7 +381,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE bard")
+            self.truncate(cursor, "bard")
 
             cursor.execute("""INSERT INTO bard (a, b, c, d, e) VALUES (0, 2, 0, 0, 0);""")
             cursor.execute("""INSERT INTO bard (a, b, c, d, e) VALUES (0, 1, 0, 0, 0);""")
@@ -410,7 +410,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE clicks")
+            self.truncate(cursor, "clicks")
 
             # Inserts
             for id in range(0, 100):
@@ -445,7 +445,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE clicks")
+            self.truncate(cursor, "clicks")
 
             cursor.execute("UPDATE clicks SET total = total + 1 WHERE userid = 1 AND url = 'http://foo.com'")
 
@@ -478,7 +478,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE users")
+            self.truncate(cursor, "users")
 
             # Inserts
             cursor.execute("INSERT INTO users (userid, firstname, lastname, age) VALUES (550e8400-e29b-41d4-a716-446655440000, 'Frodo', 'Baggins', 32)")
@@ -505,7 +505,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE users")
+            self.truncate(cursor, "users")
 
             # Inserts
             cursor.execute("""
@@ -540,7 +540,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             # Inserts
             for x in range(0, 10):
@@ -588,8 +588,8 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test1")
-            cursor.execute("TRUNCATE test2")
+            self.truncate(cursor, "test1")
+            self.truncate(cursor, "test2")
 
             # Inserts
             for x in range(0, 10):
@@ -637,8 +637,8 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test1")
-            cursor.execute("TRUNCATE test2")
+            self.truncate(cursor, "test1")
+            self.truncate(cursor, "test2")
 
             # Inserts
             for x in range(0, 10):
@@ -688,7 +688,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO Test (row, number, string) VALUES ('row', 1, 'one');")
             cursor.execute("INSERT INTO Test (row, number, string) VALUES ('row', 2, 'two');")
@@ -745,7 +745,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             q = "INSERT INTO test (k1, k2, v) VALUES (%d, %d, %d)"
             cursor.execute(q % (0, 0, 0))
@@ -771,7 +771,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
             cursor.default_fetch_size = None
 
             cursor.execute("INSERT INTO test(my_id, col1, value) VALUES ( 'key1', 1, 'a')")
@@ -812,8 +812,8 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
-            cursor.execute("TRUNCATE test2")
+            self.truncate(cursor, "test")
+            self.truncate(cursor, "test2")
 
             # Inserts
             for x in range(0, 10):
@@ -855,7 +855,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             # Inserts
             cursor.execute("INSERT INTO test (k, c, v1, v2) VALUES (0, 0, null, {'1', '2'})")
@@ -887,7 +887,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE users")
+            self.truncate(cursor, "users")
 
             cursor.execute("INSERT INTO users (id, birth_year) VALUES ('Tom', 42)")
             cursor.execute("INSERT INTO users (id, birth_year) VALUES ('Paul', 24)")
@@ -925,8 +925,8 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE testcf")
-            cursor.execute("TRUNCATE testcf2")
+            self.truncate(cursor, "testcf")
+            self.truncate(cursor, "testcf2")
 
             q = "INSERT INTO testcf (username, id, name, stuff) VALUES (%s, %s, %s, %s);"
             row1 = ('abc', 2, 'rst', 'some value')
@@ -967,7 +967,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE events")
+            self.truncate(cursor, "events")
 
             full = "INSERT INTO events (kind, time, value1, value2) VALUES ('ev1', %d, %d, %d)"
             no_v2 = "INSERT INTO events (kind, time, value1) VALUES ('ev1', %d, %d)"
@@ -996,7 +996,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE users")
+            self.truncate(cursor, "users")
 
             query = SimpleStatement("""
                 BEGIN BATCH
@@ -1021,7 +1021,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             c = 100
             for i in range(0, c):
@@ -1053,7 +1053,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test (k, c) VALUES (1, 'test')")
             cursor.execute("INSERT INTO test (k, c) VALUES (2, 'test') USING TTL 400")
@@ -1119,8 +1119,8 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
-            cursor.execute("TRUNCATE ks1.users")
+            self.truncate(cursor, "test")
+            self.truncate(cursor, "ks1.users")
 
             for k in range(0, 5):
                 cursor.execute("INSERT INTO test (k, v) VALUES (%d, 0)" % k)
@@ -1139,7 +1139,7 @@ class TestCQL(UpgradeTester):
 
             assert_all(cursor, "SELECT * FROM users WHERE KEY='user1'", [['user1', 1980, 'm', 'ch@ngem3a']])
 
-            cursor.execute("TRUNCATE users")
+            self.truncate(cursor, "users")
 
             assert_all(cursor, "SELECT * FROM users", [])
 
@@ -1159,7 +1159,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test (k, v1, v2) VALUES (0, 0, 0)")
             cursor.execute("INSERT INTO test (k, v1) VALUES (1, 1)")
@@ -1187,7 +1187,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test1")
+            self.truncate(cursor, "test1")
 
             rows = 5
             col1 = 2
@@ -1231,7 +1231,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test1")
+            self.truncate(cursor, "test1")
 
             for c1 in range(0, 4):
                 for c2 in range(0, 2):
@@ -1263,7 +1263,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             q = "INSERT INTO test (k, c1, c2, v1, v2) VALUES (%d, %d, %d, %d, %d)"
             cursor.execute(q % (0, 0, 0, 0, 0))
@@ -1289,7 +1289,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE indextest")
+            self.truncate(cursor, "indextest")
 
             q = "INSERT INTO indextest (id, row, setid) VALUES (%d, %d, %d);"
             cursor.execute(q % (0, 0, 0))
@@ -1315,7 +1315,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE user")
+            self.truncate(cursor, "user")
 
             q = "UPDATE user SET %s WHERE fn='Tom' AND ln='Bombadil'"
             cursor.execute(q % "tags = tags + { 'foo' }")
@@ -1357,7 +1357,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE user")
+            self.truncate(cursor, "user")
 
             q = "UPDATE user SET %s WHERE fn='Tom' AND ln='Bombadil'"
             cursor.execute(q % "m['foo'] = 3")
@@ -1397,7 +1397,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE user")
+            self.truncate(cursor, "user")
 
             q = "UPDATE user SET %s WHERE fn='Tom' AND ln='Bombadil'"
             cursor.execute(q % "tags = tags + [ 'foo' ]")
@@ -1437,7 +1437,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE foo")
+            self.truncate(cursor, "foo")
 
             cursor.execute("UPDATE ks.foo SET L = [1, 3, 5] WHERE k = b017f48f-ae67-11e1-9096-005056c00008;")
             cursor.execute("UPDATE ks.foo SET L = L + [7, 11, 13] WHERE k = b017f48f-ae67-11e1-9096-005056c00008;")
@@ -1463,7 +1463,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test (a, b, c, d, e, f) VALUES (1, 1, 1, 1, 2, '2');")
             cursor.execute("INSERT INTO test (a, b, c, d, e, f) VALUES (1, 1, 1, 1, 1, '1');")
@@ -1488,7 +1488,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             req = "INSERT INTO test (k1, k2, c, v) VALUES ({}, {}, {}, {})"
             for i in range(0, 4):
@@ -1527,7 +1527,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             node = self.cluster.nodelist()[0]
             host, port = node.network_interfaces['thrift']
@@ -1583,7 +1583,7 @@ class TestCQL(UpgradeTester):
             elif LooseVersion('3.1') <= upgrade_to_version <= LooseVersion('3.6'):
                 pytest.skip(reason='CASSANDRA-11930 was fixed in 3.0.7 and 3.7')
 
-            session.execute("TRUNCATE ks.cf")
+            self.truncate(session, "ks.cf")
 
             host, port = node.network_interfaces['thrift']
             client = get_thrift_client(host, port)
@@ -1652,7 +1652,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test (k, c, v1, v2) VALUES (1, 1, 1, 1)")
 
@@ -1699,8 +1699,8 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
-            cursor.execute("TRUNCATE test2")
+            self.truncate(cursor, "test")
+            self.truncate(cursor, "test2")
 
             q = "INSERT INTO test (k, c) VALUES (%s, %s)"
             for k in range(0, 2):
@@ -1745,7 +1745,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test (k, t) VALUES (0, '2011-02-03')")
             assert_invalid(cursor, "INSERT INTO test (k, t) VALUES (0, '2011-42-42')")
@@ -1766,7 +1766,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test (k, v) VALUES ('foo', 0)")
             cursor.execute("INSERT INTO test (k, v) VALUES ('bar', 1)")
@@ -1792,7 +1792,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE blogs")
+            self.truncate(cursor, "blogs")
 
             req = "INSERT INTO blogs (blog_id, time1, time2, author, content) VALUES (%d, %d, %d, '%s', '%s')"
             cursor.execute(req % (1, 0, 0, 'foo', 'bar1'))
@@ -1865,8 +1865,8 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE testcf")
-            cursor.execute("TRUNCATE testcf2")
+            self.truncate(cursor, "testcf")
+            self.truncate(cursor, "testcf2")
 
             cursor.execute("INSERT INTO testcf (a, b, c, d, e) VALUES (1, 1, 1, 1, 1);")
             cursor.execute("INSERT INTO testcf (a, b, c, d, e) VALUES (2, 2, 2, 2, 2);")
@@ -1914,7 +1914,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE compositetest")
+            self.truncate(cursor, "compositetest")
 
             cursor.execute("INSERT INTO compositetest(status,ctime,key,nil) VALUES ('C',12345678,'key1','')")
             cursor.execute("INSERT INTO compositetest(status,ctime,key,nil) VALUES ('C',12345678,'key2','')")
@@ -1945,7 +1945,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
             cursor.default_fetch_size = None
 
             cursor.execute("INSERT INTO test(my_id, col1, col2, value) VALUES ( 'key1', 1, 1, 'a');")
@@ -1974,7 +1974,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             for i in range(0, 3):
                 cursor.execute("INSERT INTO test (k, v) VALUES (%d, %d)" % (i, i))
@@ -2000,7 +2000,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             req = "INSERT INTO test (blog_id, timestamp, author, content) VALUES (%d, %d, '%s', '%s')"
             cursor.execute(req % (0, 0, "bob", "1st post"))
@@ -2036,7 +2036,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE t1")
+            self.truncate(cursor, "t1")
 
             cursor.execute("insert into t1  (pk, col1, col2) values ('pk1','foo1','bar1');")
             cursor.execute("insert into t1  (pk, col1, col2) values ('pk1a','foo1','bar1');")
@@ -2073,8 +2073,8 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test1")
-            cursor.execute("TRUNCATE test2")
+            self.truncate(cursor, "test1")
+            self.truncate(cursor, "test2")
 
             for i in range(0, 10):
                 cursor.execute("INSERT INTO test1(k, c, v) VALUES ('foo', %s, %s)", (i, i))
@@ -2138,7 +2138,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             for i in range(0, 3):
                 for j in range(0, 3):
@@ -2215,7 +2215,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test(k, l, c) VALUES(3, [0, 1, 2], 4)")
             cursor.execute("UPDATE test SET l[0] = 1, c = 42 WHERE k = 3")
@@ -2233,7 +2233,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("""
               BEGIN BATCH
@@ -2267,7 +2267,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test (k, b) VALUES (true, false)")
             assert_one(cursor, "SELECT * FROM test WHERE k = true", [True, False])
@@ -2285,7 +2285,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             for i in range(0, 2):
                 for j in range(0, 2):
@@ -2325,7 +2325,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test (k, c1, c2, v) VALUES (0, 0, 0, 0);")
             cursor.execute("INSERT INTO test (k, c1, c2, v) VALUES (0, 1, 1, 1);")
@@ -2347,7 +2347,7 @@ class TestCQL(UpgradeTester):
         """)
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test (k, l1, l2) VALUES (0, [1, 2, 3], [4, 5, 6])")
             cursor.execute("UPDATE test SET l2[1] = 42, l1[1] = 24  WHERE k = 0")
@@ -2372,7 +2372,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE blogs")
+            self.truncate(cursor, "blogs")
 
             req = "INSERT INTO blogs (blog_id, time1, time2, author, content) VALUES (%d, %d, %d, '%s', %s)"
             cursor.execute(req % (1, 0, 0, 'foo', "{ 'bar1', 'bar2' }"))
@@ -2386,6 +2386,7 @@ class TestCQL(UpgradeTester):
     @pytest.mark.skip("https://issues.apache.org/jira/browse/CASSANDRA-14961")
     @pytest.mark.no_vnodes
     def test_truncate_clean_cache(self):
+        self.skip_from_dse("the upgrade from DSE allows no TRUNCATE while DSE and upgraded nodes are mixed")
         cursor = self.prepare(ordered=True, use_cache=True)
 
         if self.node_version_above('2.1'):
@@ -2407,7 +2408,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             for i in range(0, 3):
                 cursor.execute("INSERT INTO test(k, v1, v2) VALUES (%d, %d, %d)" % (i, i, i * 2))
@@ -2415,7 +2416,7 @@ class TestCQL(UpgradeTester):
             query = "SELECT v1, v2 FROM test WHERE k IN (0, 1, 2)"
             assert_all(cursor, query, [[0, 0], [1, 2], [2, 4]])
 
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             query = "SELECT v1, v2 FROM test WHERE k IN (0, 1, 2)"
             assert_none(cursor, query)
@@ -2432,7 +2433,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             nb_keys = 30
             nb_deletes = 5
@@ -2479,7 +2480,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE foo")
+            self.truncate(cursor, "foo")
 
             cursor.execute("INSERT INTO foo (a, b , c ) VALUES (  1 , 'aze', 4d481800-4c5f-11e1-82e0-3f484de45426)")
             cursor.execute("INSERT INTO foo (a, b , c ) VALUES (  1 , 'ert', 693f5800-8acb-11e3-82e0-3f484de45426)")
@@ -2537,7 +2538,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE zipcodes")
+            self.truncate(cursor, "zipcodes")
 
             for d in data:
                 cursor.execute("INSERT INTO zipcodes (group, zipcode, state, fips_regions, city) VALUES ('%s', '%s', '%s', %s, '%s')" % d)
@@ -2591,7 +2592,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test (key, c, v) VALUES (0, 0, 0)")
             cursor.execute("INSERT INTO test (key, c, v) VALUES (0, 1, 1)")
@@ -2617,7 +2618,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             insert_statement = cursor.prepare("INSERT INTO test (k, c, v) VALUES (?, ?, ?)")
             cursor.execute(insert_statement, (0, 0, 0))
@@ -2653,7 +2654,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             assert_invalid(cursor, "INSERT INTO test (k, t) VALUES (0, 2012-11-07 18:18:22-0800)", expected=SyntaxException)
 
@@ -2708,7 +2709,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test(k, d, f) VALUES (0, 3E+10, 3.4E3)")
             cursor.execute("INSERT INTO test(k, d, f) VALUES (1, 3.E10, -23.44E-3)")
@@ -2730,7 +2731,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE bar")
+            self.truncate(cursor, "bar")
 
             cursor.execute("INSERT INTO bar (id, i) VALUES (1, 2);")
             assert_one(cursor, "SELECT * FROM bar", [1, 2])
@@ -2805,7 +2806,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE posts")
+            self.truncate(cursor, "posts")
 
             cursor.execute("INSERT INTO posts(id1, id2, author, time, v1, v2) VALUES(0, 0, 'bob', 0, 'A', 'A')")
             cursor.execute("INSERT INTO posts(id1, id2, author, time, v1, v2) VALUES(0, 0, 'bob', 1, 'B', 'B')")
@@ -2853,7 +2854,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE indexed")
+            self.truncate(cursor, "indexed")
 
             cursor.execute("INSERT INTO indexed (pk0, pk1, ck0, ck1, ck2, value) VALUES (0, 1, 2, 3, 4, 5)")
             cursor.execute("INSERT INTO indexed (pk0, pk1, ck0, ck1, ck2, value) VALUES (1, 2, 3, 4, 5, 0)")
@@ -2892,7 +2893,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("insert into test(interval, seq, id , severity) values('t',1, 1, 1);")
             cursor.execute("insert into test(interval, seq, id , severity) values('t',1, 2, 1);")
@@ -2920,7 +2921,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE foo")
+            self.truncate(cursor, "foo")
 
             cursor.execute("INSERT INTO foo(key, c, v) VALUES ('foo', '1', '1')")
             cursor.execute("INSERT INTO foo(key, c, v) VALUES ('foo', '2', '2')")
@@ -2942,7 +2943,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test(k, i, b) VALUES (0, blobAsVarint(bigintAsBlob(3)), textAsBlob('foobar'))")
             query = "SELECT i, blobAsText(b) FROM test WHERE k = 0"
@@ -3011,7 +3012,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test (k, b) VALUES (0, 0x)")
             assert_one(cursor, "SELECT * FROM test", [0, ''.encode()])
@@ -3061,7 +3062,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             for i in range(0, 5):
                 cursor.execute("INSERT INTO test (k, t) VALUES (%d, now())" % i)
@@ -3086,7 +3087,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             # Shouldn't apply
             assert_one(cursor, "UPDATE test SET v1 = 3, v2 = 'bar' WHERE k = 0 IF v1 = 4", [False])
@@ -3161,7 +3162,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             # non-EQ conditions
             cursor.execute("INSERT INTO test (k, v1, v2) VALUES (0, 2, 'foo')")
@@ -3197,8 +3198,8 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
-            cursor.execute("TRUNCATE test2")
+            self.truncate(cursor, "test")
+            self.truncate(cursor, "test2")
 
             assert_one(cursor, "DELETE FROM test WHERE k=1 IF EXISTS", [False])
 
@@ -3241,7 +3242,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test(k) VALUES (-1)")
             cursor.execute("INSERT INTO test(k) VALUES ( 0)")
@@ -3251,12 +3252,13 @@ class TestCQL(UpgradeTester):
             assert_invalid(cursor, "SELECT * FROM test WHERE k >= -1 AND k < 1;")
 
     def test_select_with_alias(self):
+        self.skip_from_dse("its writes after the upgrade have a fixed timestamp lower than the deletion that empties the table on the paths from DSE")
         cursor = self.prepare()
         cursor.execute('CREATE TABLE users (id int PRIMARY KEY, name text)')
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE users")
+            self.truncate(cursor, "users")
 
             for id in range(0, 5):
                 cursor.execute("INSERT INTO users (id, name) VALUES ({}, 'name{}') USING TTL 10 AND TIMESTAMP 0".format(id, id))
@@ -3322,8 +3324,8 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
-            cursor.execute("TRUNCATE test_compact")
+            self.truncate(cursor, "test")
+            self.truncate(cursor, "test_compact")
 
             def fill(table):
                 for i in range(0, 2):
@@ -3371,7 +3373,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test(k, s) VALUES (1, {1})")
             self.cluster.flush()
@@ -3393,9 +3395,9 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE regular")
-            cursor.execute("TRUNCATE compact")
-            cursor.execute("TRUNCATE wide")
+            self.truncate(cursor, "regular")
+            self.truncate(cursor, "compact")
+            self.truncate(cursor, "wide")
 
             for i in range(0, 3):
                 cursor.execute('INSERT INTO regular (pk0, pk1, ck0, val) VALUES (%d, %d, 0, 0)' % (i, i))
@@ -3430,7 +3432,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE t1")
+            self.truncate(cursor, "t1")
 
             for i in range(10):
                 cursor.execute('INSERT INTO t1 (k, c, v) VALUES (%d, %d, %d)' % (i, i, i))
@@ -3464,7 +3466,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test(k) VALUES (0)")
 
@@ -3482,7 +3484,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE tkns")
+            self.truncate(cursor, "tkns")
 
             for i in range(1, 10):
                 query = SimpleStatement("INSERT INTO tkns (tkn, consumed) VALUES ({},FALSE);".format(i), consistency_level=ConsistencyLevel.QUORUM)
@@ -3527,7 +3529,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             assert_one(cursor, "INSERT INTO test(k, s) VALUES (0, {1, 2, 3}) IF NOT EXISTS", [True])
             assert_one(cursor, "SELECT * FROM test", [0, {1, 2, 3}], cl=ConsistencyLevel.SERIAL)
@@ -3543,7 +3545,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test (k, v) VALUES (0, 1)")
             cursor.execute("BEGIN BATCH DELETE FROM test WHERE k=0 AND v=1; INSERT INTO test (k, v) VALUES (0, 2); APPLY BATCH")
@@ -3606,7 +3608,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE users")
+            self.truncate(cursor, "users")
 
             stmt = """
                   INSERT INTO users (id, name)
@@ -3658,7 +3660,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test(id, val) VALUES (0, { s : {{ s : {'foo', 'bar'}, m : { 'foo' : 'bar' }, l : ['foo', 'bar']} }})")
 
@@ -3692,7 +3694,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test (k, v) VALUES (0, 0)")
             self.cluster.flush()
@@ -3724,7 +3726,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.default_fetch_size = 10000
             # We know we page at 10K, so test counting just before, at 10K, just after and
@@ -3769,7 +3771,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test (k, v, l, s, m) VALUES (0, 0, [1, 2],    {'a'},      {'a' : 1})")
             cursor.execute("INSERT INTO test (k, v, l, s, m) VALUES (0, 1, [3, 4],    {'b', 'c'}, {'a' : 1, 'b' : 2})")
@@ -3815,7 +3817,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test (k, v, m) VALUES (0, 0, {'a' : 1})")
             cursor.execute("INSERT INTO test (k, v, m) VALUES (0, 1, {'a' : 1, 'b' : 2})")
@@ -3836,7 +3838,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test(f) VALUES (NaN)")
             cursor.execute("INSERT INTO test(f) VALUES (-NaN)")
@@ -3868,7 +3870,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test(k, s) VALUES (0, 42)")
 
@@ -3940,7 +3942,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             # Test that INSERT IF NOT EXISTS concerns only the static column if no clustering nor regular columns
             # is provided, but concerns the CQL3 row targetted by the clustering columns otherwise
@@ -4074,7 +4076,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test(k, p, s, v) VALUES (0, 0, 42, 1)")
             cursor.execute("INSERT INTO test(k, p, v) VALUES (0, 1, 1)")
@@ -4117,8 +4119,8 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
-            cursor.execute("TRUNCATE test2")
+            self.truncate(cursor, "test")
+            self.truncate(cursor, "test2")
 
             cursor.execute("INSERT INTO test (k, p) VALUES (1, 1)")
             cursor.execute("INSERT INTO test (k, p) VALUES (1, 2)")
@@ -4139,7 +4141,7 @@ class TestCQL(UpgradeTester):
             assert_invalid(cursor, "SELECT DISTINCT s FROM test")
 
             # paging to test for CASSANDRA-8108
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
             for i in range(10):
                 for j in range(10):
                     cursor.execute("INSERT INTO test (k, p, s) VALUES (%s, %s, %s)", (i, j, i))
@@ -4201,7 +4203,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("insert into test(field1, field2, field3) values ('hola', now(), false);")
             cursor.execute("insert into test(field1, field2, field3) values ('hola', now(), false);")
@@ -4220,7 +4222,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test (k, v, lock) VALUES (0, 0, false)")
             cursor.execute("UPDATE test USING TTL 1 SET lock=true WHERE k=0")
@@ -4238,7 +4240,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             for i in range(0, 2):
                 for j in range(0, 2):
@@ -4271,7 +4273,7 @@ class TestCQL(UpgradeTester):
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
 
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test (k, c1, c2) VALUES (0, 0, 'a')")
             cursor.execute("INSERT INTO test (k, c1, c2) VALUES (0, 0, 'b')")
@@ -4291,7 +4293,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test(k, c1, c2) VALUES (0, 0, 0)")
             cursor.execute("INSERT INTO test(k, c1, c2) VALUES (0, 0, 1)")
@@ -4315,7 +4317,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
             cursor.default_fetch_size = None
 
             cursor.execute("INSERT INTO test(k, c1, c2, v) VALUES (0, 0, 0, 0)")
@@ -4364,7 +4366,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE lock")
+            self.truncate(cursor, "lock")
 
             cursor.execute("INSERT INTO lock(partition, key, owner) VALUES ('a', 'b', null)")
             assert_one(cursor, "UPDATE lock SET owner='z' WHERE partition='a' AND key='b' IF owner=null", [True])
@@ -4392,8 +4394,8 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE tlist")
-            cursor.execute("TRUNCATE frozentlist")
+            self.truncate(cursor, "tlist")
+            self.truncate(cursor, "frozentlist")
 
             for frozen in (False, True):
 
@@ -4492,8 +4494,8 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE tlist")
-            cursor.execute("TRUNCATE frozentlist")
+            self.truncate(cursor, "tlist")
+            self.truncate(cursor, "frozentlist")
 
             for frozen in (False, True):
 
@@ -4532,8 +4534,8 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE tlist")
-            cursor.execute("TRUNCATE frozentlist")
+            self.truncate(cursor, "tlist")
+            self.truncate(cursor, "frozentlist")
 
             for frozen in (False, True):
 
@@ -4622,8 +4624,8 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE tset")
-            cursor.execute("TRUNCATE frozentset")
+            self.truncate(cursor, "tset")
+            self.truncate(cursor, "frozentset")
 
             for frozen in (False, True):
 
@@ -4721,8 +4723,8 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE tmap")
-            cursor.execute("TRUNCATE frozentmap")
+            self.truncate(cursor, "tmap")
+            self.truncate(cursor, "frozentmap")
 
             for frozen in (False, True):
                 logger.debug("Testing {} maps".format("frozen" if frozen else "normal"))
@@ -4817,8 +4819,8 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE tmap")
-            cursor.execute("TRUNCATE frozentmap")
+            self.truncate(cursor, "tmap")
+            self.truncate(cursor, "frozentmap")
 
             for frozen in (False, True):
 
@@ -4861,8 +4863,8 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE tmap")
-            cursor.execute("TRUNCATE frozentmap")
+            self.truncate(cursor, "tmap")
+            self.truncate(cursor, "frozentmap")
 
             for frozen in (False, True):
                 logger.debug("Testing {} maps".format("frozen" if frozen else "normal"))
@@ -4946,7 +4948,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test(k, v, l) VALUES(0, 'foobar', ['foi', 'bar'])")
 
@@ -4975,7 +4977,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test(k, s) VALUES(0, 42)")
             for i in range(0, 4):
@@ -5004,7 +5006,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test(pkey, static_value) VALUES ('partition1', 'static value')")
             cursor.execute("INSERT INTO test(pkey, ckey, value) VALUES('partition1', '', 'value')")
@@ -5028,7 +5030,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             for i in range(0, 4):
                 for j in range(0, 4):
@@ -5063,7 +5065,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test(k1, k2, v) VALUES (0, 0, 1)")
             cursor.execute("INSERT INTO test(k1, k2, v) VALUES (0, 1, 2)")
@@ -5090,8 +5092,8 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
-            cursor.execute("TRUNCATE counters")
+            self.truncate(cursor, "test")
+            self.truncate(cursor, "counters")
 
             cursor.execute("BEGIN BATCH INSERT INTO test(k, v) VALUES(0, 0) IF NOT EXISTS; INSERT INTO test(k, v) VALUES(0, 1) IF NOT EXISTS; APPLY BATCH")
             assert_invalid(cursor, "BEGIN BATCH INSERT INTO test(k, v) VALUES(0, 2) IF NOT EXISTS USING TIMESTAMP 1; INSERT INTO test(k, v) VALUES(0, 3) IF NOT EXISTS; APPLY BATCH")
@@ -5125,7 +5127,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test (a, b, c) VALUES (1, 2, 3)")
             cursor.execute("INSERT INTO test (a, b, c) VALUES (4, 5, 6)")
@@ -5152,7 +5154,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test (a, b, c, d) VALUES (1, 2, 3, 3)")
             cursor.execute("INSERT INTO test (a, b, c, d) VALUES (1, 4, 6, 5)")
@@ -5185,7 +5187,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE session_data")
+            self.truncate(cursor, "session_data")
 
             assert_one(cursor, "select count(*) from session_data where app_name='foo' and account='bar' and last_access > 4 allow filtering", [0])
 
@@ -5218,7 +5220,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE invalid_string_literals")
+            self.truncate(cursor, "invalid_string_literals")
 
             assert_invalid(cursor, "insert into ks.invalid_string_literals (k, a) VALUES (0, '\u038E\u0394\u03B4\u03E0')")
             # since the protocol requires strings to be valid UTF-8, the error response to this is a ProtocolError
@@ -5229,13 +5231,14 @@ class TestCQL(UpgradeTester):
                 assert "Cannot decode string as UTF8" in str(e)
 
     def test_negative_timestamp(self):
+        self.skip_from_dse("its writes after the upgrade have a fixed timestamp lower than the deletion that empties the table on the paths from DSE")
         cursor = self.prepare()
 
         cursor.execute("CREATE TABLE test (k int PRIMARY KEY, v int)")
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test (k, v) VALUES (1, 1) USING TIMESTAMP -42")
 
@@ -5250,7 +5253,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test (k, v) VALUES ( 0, {1:'a', 2:'b', 3:'c', 4:'d'})")
 
@@ -5278,7 +5281,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test (k, v) VALUES ( 0, {'e', 'a', 'd', 'b'})")
 
@@ -5309,7 +5312,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test (k, v) VALUES ( 0, ['e', 'a', 'd', 'b'])")
 
@@ -5337,7 +5340,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test (k, v) VALUES ( 0, {1:'a', 2:'b', 3:'c', 4:'d'})")
             cursor.execute("INSERT INTO test (k, v) VALUES ( 1, {1:'a', 2:'b', 5:'e', 6:'f'})")
@@ -5366,7 +5369,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test (k, v) VALUES ( 0, {'e', 'a', 'd', 'b'})")
             cursor.execute("INSERT INTO test (k, v) VALUES ( 1, {'c', 'f', 'd', 'b'})")
@@ -5397,7 +5400,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             cursor.execute("INSERT INTO test (k, v) VALUES ( 0, ['e', 'a', 'd', 'b'])")
             cursor.execute("INSERT INTO test (k, v) VALUES ( 1, ['c', 'f', 'd', 'b'])")
@@ -5428,7 +5431,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE space1.table1")
+            self.truncate(cursor, "space1.table1")
 
             cursor.execute("INSERT INTO space1.table1(a,b,c) VALUES(1,1,'1')")
             node1.nodetool('flush')
@@ -5522,6 +5525,7 @@ class TestCQL(UpgradeTester):
         Test that creates and populate a simple materialized view.
         @jira_ticket CASSANDRA-13382
         """
+        self.skip_from_dse("the upgrade from DSE drops materialized views first")
         cursor = self.prepare(extra_config_options={'enable_materialized_views': 'true'})
 
         cursor.execute("CREATE KEYSPACE foo WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}")

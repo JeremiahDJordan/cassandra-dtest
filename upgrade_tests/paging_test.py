@@ -70,7 +70,7 @@ class TestPagingSize(BasePagingTester, PageAssertionMixin):
 
         for is_upgraded, cursor in self.do_upgrade(cursor, row_factory=dict_factory):
             logger.debug("Querying %s node" % ("upgraded" if is_upgraded else "old",))
-            cursor.execute("TRUNCATE paging_test")
+            self.truncate(cursor, "paging_test")
 
             data = """
                 |id| value          |
@@ -97,7 +97,7 @@ class TestPagingSize(BasePagingTester, PageAssertionMixin):
 
         for is_upgraded, cursor in self.do_upgrade(cursor, row_factory=dict_factory):
             logger.debug("Querying %s node" % ("upgraded" if is_upgraded else "old",))
-            cursor.execute("TRUNCATE paging_test")
+            self.truncate(cursor, "paging_test")
 
             data = """
                 |id| value          |
@@ -131,7 +131,7 @@ class TestPagingSize(BasePagingTester, PageAssertionMixin):
 
         for is_upgraded, cursor in self.do_upgrade(cursor, row_factory=dict_factory):
             logger.debug("Querying %s node" % ("upgraded" if is_upgraded else "old",))
-            cursor.execute("TRUNCATE paging_test")
+            self.truncate(cursor, "paging_test")
 
             data = """
                 |id| value          |
@@ -167,7 +167,7 @@ class TestPagingSize(BasePagingTester, PageAssertionMixin):
 
         for is_upgraded, cursor in self.do_upgrade(cursor, row_factory=dict_factory):
             logger.debug("Querying %s node" % ("upgraded" if is_upgraded else "old",))
-            cursor.execute("TRUNCATE paging_test")
+            self.truncate(cursor, "paging_test")
 
             data = """
                    | id     |value   |
@@ -210,7 +210,7 @@ class TestPagingWithModifiers(BasePagingTester, PageAssertionMixin):
 
         for is_upgraded, cursor in self.do_upgrade(cursor, row_factory=dict_factory):
             logger.debug("Querying %s node" % ("upgraded" if is_upgraded else "old",))
-            cursor.execute("TRUNCATE paging_test")
+            self.truncate(cursor, "paging_test")
 
             data = """
                 |id|value|
@@ -263,7 +263,7 @@ class TestPagingWithModifiers(BasePagingTester, PageAssertionMixin):
 
         for is_upgraded, cursor in self.do_upgrade(cursor, row_factory=dict_factory):
             logger.debug("Querying %s node" % ("upgraded" if is_upgraded else "old",))
-            cursor.execute("TRUNCATE paging_test")
+            self.truncate(cursor, "paging_test")
 
             data = """
                 |id|value|value2|value3|
@@ -316,7 +316,7 @@ class TestPagingWithModifiers(BasePagingTester, PageAssertionMixin):
 
         for is_upgraded, cursor in self.do_upgrade(cursor, row_factory=dict_factory):
             logger.debug("Querying %s node" % ("upgraded" if is_upgraded else "old",))
-            cursor.execute("TRUNCATE paging_test")
+            self.truncate(cursor, "paging_test")
 
             data = """
                    | id | value         |
@@ -398,7 +398,7 @@ class TestPagingWithModifiers(BasePagingTester, PageAssertionMixin):
 
         for is_upgraded, cursor in self.do_upgrade(cursor, row_factory=dict_factory):
             logger.debug("Querying %s node" % ("upgraded" if is_upgraded else "old",))
-            cursor.execute("TRUNCATE paging_test")
+            self.truncate(cursor, "paging_test")
 
             data = """
                 |id|value           |
@@ -472,9 +472,9 @@ class TestPagingData(BasePagingTester, PageAssertionMixin):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying %s node" % ("upgraded" if is_upgraded else "old",))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
             if testing_compact_storage:
-                cursor.execute("TRUNCATE test2")
+                self.truncate(cursor, "test2")
 
             tables = ["test", "test2"] if testing_compact_storage else ["test"]
             for table in tables:
@@ -523,9 +523,9 @@ class TestPagingData(BasePagingTester, PageAssertionMixin):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying %s node" % ("upgraded" if is_upgraded else "old",))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
             if testing_compact_storage:
-              cursor.execute("TRUNCATE test2")
+              self.truncate(cursor, "test2")
 
             tables = ["test", "test2"] if testing_compact_storage else ["test"]
             for table in tables:
@@ -556,7 +556,7 @@ class TestPagingData(BasePagingTester, PageAssertionMixin):
 
         for is_upgraded, cursor in self.do_upgrade(cursor, row_factory=dict_factory):
             logger.debug("Querying %s node" % ("upgraded" if is_upgraded else "old",))
-            cursor.execute("TRUNCATE paging_test")
+            self.truncate(cursor, "paging_test")
 
             data = """
                   | id | value                  |
@@ -587,7 +587,7 @@ class TestPagingData(BasePagingTester, PageAssertionMixin):
 
         for is_upgraded, cursor in self.do_upgrade(cursor, row_factory=dict_factory):
             logger.debug("Querying %s node" % ("upgraded" if is_upgraded else "old",))
-            cursor.execute("TRUNCATE paging_test")
+            self.truncate(cursor, "paging_test")
 
             data = """
                   | id | value                  |
@@ -620,7 +620,7 @@ class TestPagingData(BasePagingTester, PageAssertionMixin):
 
         for is_upgraded, cursor in self.do_upgrade(cursor, row_factory=dict_factory):
             logger.debug("Querying %s node" % ("upgraded" if is_upgraded else "old",))
-            cursor.execute("TRUNCATE paging_test")
+            self.truncate(cursor, "paging_test")
 
             data = """
                  | id | mybool| sometext |
@@ -664,7 +664,7 @@ class TestPagingData(BasePagingTester, PageAssertionMixin):
                                       'skipping'.format(latest_ver=latest_version_with_bug, min_ver=min_version))
 
             logger.debug("Querying %s node" % ("upgraded" if is_upgraded else "old",))
-            cursor.execute("TRUNCATE test")
+            self.truncate(cursor, "test")
 
             for i in range(4):
                 for j in range(4):
@@ -887,7 +887,7 @@ class TestPagingData(BasePagingTester, PageAssertionMixin):
 
         for is_upgraded, cursor in self.do_upgrade(cursor, row_factory=dict_factory):
             logger.debug("Querying %s node" % ("upgraded" if is_upgraded else "old",))
-            cursor.execute("TRUNCATE paging_test")
+            self.truncate(cursor, "paging_test")
 
             data = """
                  | id | s1 | s2 | mybool| sometext |
@@ -929,7 +929,7 @@ class TestPagingDatasetChanges(BasePagingTester, PageAssertionMixin):
 
         for is_upgraded, cursor in self.do_upgrade(cursor, row_factory=dict_factory):
             logger.debug("Querying %s node" % ("upgraded" if is_upgraded else "old",))
-            cursor.execute("TRUNCATE paging_test")
+            self.truncate(cursor, "paging_test")
 
             data = """
                   | id | mytext   |
@@ -965,7 +965,7 @@ class TestPagingDatasetChanges(BasePagingTester, PageAssertionMixin):
 
         for is_upgraded, cursor in self.do_upgrade(cursor, row_factory=dict_factory):
             logger.debug("Querying %s node" % ("upgraded" if is_upgraded else "old",))
-            cursor.execute("TRUNCATE paging_test")
+            self.truncate(cursor, "paging_test")
 
             data = """
                   | id | mytext   |
@@ -1002,7 +1002,7 @@ class TestPagingDatasetChanges(BasePagingTester, PageAssertionMixin):
 
         for is_upgraded, cursor in self.do_upgrade(cursor, row_factory=dict_factory):
             logger.debug("Querying %s node" % ("upgraded" if is_upgraded else "old",))
-            cursor.execute("TRUNCATE paging_test")
+            self.truncate(cursor, "paging_test")
 
             # create rows with TTL (some of which we'll try to get after expiry)
             create_rows(
@@ -1054,7 +1054,7 @@ class TestPagingDatasetChanges(BasePagingTester, PageAssertionMixin):
 
         for is_upgraded, cursor in self.do_upgrade(cursor, row_factory=dict_factory):
             logger.debug("Querying %s node" % ("upgraded" if is_upgraded else "old",))
-            cursor.execute("TRUNCATE paging_test")
+            self.truncate(cursor, "paging_test")
 
             data = create_rows(
                 """
@@ -1123,7 +1123,7 @@ class TestPagingQueryIsolation(BasePagingTester, PageAssertionMixin):
 
         for is_upgraded, cursor in self.do_upgrade(cursor, row_factory=dict_factory):
             logger.debug("Querying %s node" % ("upgraded" if is_upgraded else "old",))
-            cursor.execute("TRUNCATE paging_test")
+            self.truncate(cursor, "paging_test")
 
             data = """
                    | id | mytext   |
@@ -1263,7 +1263,7 @@ class TestPagingWithDeletions(BasePagingTester, PageAssertionMixin):
 
         for is_upgraded, cursor in self.do_upgrade(cursor, row_factory=dict_factory):
             logger.debug("Querying %s node" % ("upgraded" if is_upgraded else "old",))
-            cursor.execute("TRUNCATE paging_test")
+            self.truncate(cursor, "paging_test")
 
             expected_data = self.setup_data(cursor)
 
@@ -1309,7 +1309,7 @@ class TestPagingWithDeletions(BasePagingTester, PageAssertionMixin):
 
         for is_upgraded, cursor in self.do_upgrade(cursor, row_factory=dict_factory):
             logger.debug("Querying %s node" % ("upgraded" if is_upgraded else "old",))
-            cursor.execute("TRUNCATE paging_test")
+            self.truncate(cursor, "paging_test")
             expected_data = self.setup_data(cursor)
 
             # Keep only the partition '1'
@@ -1328,7 +1328,7 @@ class TestPagingWithDeletions(BasePagingTester, PageAssertionMixin):
 
         for is_upgraded, cursor in self.do_upgrade(cursor, row_factory=dict_factory):
             logger.debug("Querying %s node" % ("upgraded" if is_upgraded else "old",))
-            cursor.execute("TRUNCATE paging_test")
+            self.truncate(cursor, "paging_test")
             expected_data = self.setup_data(cursor)
 
             # Delete the first row
@@ -1378,7 +1378,7 @@ class TestPagingWithDeletions(BasePagingTester, PageAssertionMixin):
 
         for is_upgraded, cursor in self.do_upgrade(cursor, row_factory=dict_factory):
             logger.debug("Querying %s node" % ("upgraded" if is_upgraded else "old",))
-            cursor.execute("TRUNCATE paging_test")
+            self.truncate(cursor, "paging_test")
             expected_data = self.setup_data(cursor)
 
             # Delete the first cell of some rows of the last partition
@@ -1430,7 +1430,7 @@ class TestPagingWithDeletions(BasePagingTester, PageAssertionMixin):
 
         for is_upgraded, cursor in self.do_upgrade(cursor, row_factory=dict_factory):
             logger.debug("Querying %s node" % ("upgraded" if is_upgraded else "old",))
-            cursor.execute("TRUNCATE paging_test")
+            self.truncate(cursor, "paging_test")
             expected_data = self.setup_data(cursor)
 
             # Delete the multiple cells of some rows of the second partition
@@ -1470,7 +1470,7 @@ class TestPagingWithDeletions(BasePagingTester, PageAssertionMixin):
 
         for is_upgraded, cursor in self.do_upgrade(cursor, row_factory=dict_factory):
             logger.debug("Querying %s node" % ("upgraded" if is_upgraded else "old",))
-            cursor.execute("TRUNCATE paging_test")
+            self.truncate(cursor, "paging_test")
             data = self.setup_data(cursor)
 
             # Set TTL to all row
@@ -1497,7 +1497,7 @@ class TestPagingWithDeletions(BasePagingTester, PageAssertionMixin):
 
         for is_upgraded, cursor in self.do_upgrade(cursor, row_factory=dict_factory):
             logger.debug("Querying %s node" % ("upgraded" if is_upgraded else "old",))
-            cursor.execute("TRUNCATE paging_test")
+            self.truncate(cursor, "paging_test")
             self.setup_data(cursor)
 
             # Add more data

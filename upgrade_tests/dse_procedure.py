@@ -4,14 +4,18 @@ import os
 import re
 import shutil
 import time
+import yaml
 
+from ccmlib import common
 from ccmlib.dse.dse_cluster import DseCluster
+from ccmlib.dse.dse_node import DseNode
 
 from .upgrade_manifest import DSE_6_9
 
 logger = logging.getLogger(__name__)
 
 GOSSIPING_PROPERTY_FILE_SNITCH = 'org.apache.cassandra.locator.GossipingPropertyFileSnitch'
+DSE_MODES = ('DSE_6_8', 'DSE_6_9')
 
 
 def _wait_for_hints_delivered(node, command, none_left, timeout=300):
@@ -47,7 +51,7 @@ def stop_dse_node_for_upgrade(node, **stop_args):
     node.nodetool('replaybatchlog')
     _wait_for_hints_delivered(node, 'listendpointspendinghints', 'This node does not have hints for other endpoints')
     _drain_and_stop(node, stop_args)
-    moved = os.path.join(node.get_path(), 'dse-commitlogs')
+    moved = _moved_dse_commit_log(node)
     os.makedirs(moved, exist_ok=True)
     for segment in _node_files(node, 'commitlogs/*'):
         shutil.move(segment, moved)
@@ -116,3 +120,24 @@ def set_dse_nodesync(cluster):
         cluster._config_options['nodesync'] = {'enabled': False}
     else:
         cluster._config_options.pop('nodesync', None)
+
+
+def _moved_dse_commit_log(node):
+    return os.path.join(node.get_path(), 'dse-commitlogs')
+
+
+def changes_refused(cluster):
+    """
+    Whether the upgrade from DSE forbids schema changes and TRUNCATE in the cluster: while DSE nodes and upgraded nodes
+    are mixed, and while a node runs in DSE_6_8 or DSE_6_9, or in UPGRADING after one (it keeps DSE's commit log segments
+    the upgrade moved aside).
+    """
+    nodes = cluster.nodelist()
+    if any(isinstance(node, DseNode) for node in nodes):
+        return not all(isinstance(node, DseNode) for node in nodes)
+    for node in nodes:
+        with open(os.path.join(node.get_conf_dir(), common.CASSANDRA_CONF)) as f:
+            mode = (yaml.safe_load(f) or {}).get('storage_compatibility_mode')
+        if mode in DSE_MODES or (mode == 'UPGRADING' and os.path.isdir(_moved_dse_commit_log(node))):
+            return True
+    return False

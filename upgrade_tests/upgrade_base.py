@@ -11,7 +11,10 @@ from abc import ABCMeta
 
 from ccmlib.common import get_available_jdk_versions, get_jdk_version_int, get_version_from_build, is_win, update_java_version
 
-from .dse_procedure import set_dse_nodesync, stop_dse_node_for_upgrade
+from cassandra import ConsistencyLevel
+from cassandra.query import SimpleStatement
+
+from .dse_procedure import changes_refused, set_dse_nodesync, stop_dse_node_for_upgrade
 from .upgrade_manifest import CASSANDRA_4_0, DSE_FAMILIES, HCD_1, get_cluster_class, upgrade_options
 
 from dtest import Tester, create_ks
@@ -256,6 +259,29 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
         for s in sessions_and_meta:
             time.sleep(5)
             yield s
+
+    def truncate(self, session, table):
+        """
+        Empties `table` between the passes of a test. While the upgrade from DSE forbids TRUNCATE, the table's partitions
+        are deleted at ALL instead.
+        """
+        if not changes_refused(self.cluster):
+            session.execute("TRUNCATE " + table)
+            return
+        keyspace, _, name = table.rpartition('.')
+        keyspace = keyspace or session.keyspace
+        session.cluster.refresh_table_metadata(keyspace, name)
+        keys = [c.name for c in session.cluster.metadata.keyspaces[keyspace].tables[name].partition_key]
+        columns = ', '.join('"{}"'.format(k) for k in keys)
+        select = SimpleStatement('SELECT DISTINCT {} FROM {}.{}'.format(columns, keyspace, name), consistency_level=ConsistencyLevel.ALL)
+        delete = session.prepare('DELETE FROM {}.{} WHERE {}'.format(keyspace, name, ' AND '.join('"{}" = ?'.format(k) for k in keys)))
+        delete.consistency_level = ConsistencyLevel.ALL
+        for row in list(session.execute(select)):
+            session.execute(delete, tuple(row[k] for k in keys) if isinstance(row, dict) else tuple(row))
+
+    def skip_from_dse(self, reason):
+        if self.UPGRADE_PATH.starting_meta.family in DSE_FAMILIES:
+            pytest.skip(reason)
 
     def get_version(self):
         node1 = self.cluster.nodelist()[0]
