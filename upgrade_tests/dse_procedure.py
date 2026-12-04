@@ -71,16 +71,18 @@ def repair_after_upgrade(cluster, timeout=120):
     """
     Repairs the cluster once every node runs in NONE and they agree on one schema version, as the upgrade from DSE ends.
     """
-    node = cluster.nodelist()[0]
+    nodes = cluster.nodelist()
     deadline = time.time() + timeout
     while True:
-        versions = re.findall(r'^\s+[0-9a-f-]{36}: \[', node.nodetool('describecluster')[0], re.M)
-        if len(versions) == 1:
+        out = nodes[0].nodetool('describecluster')[0]
+        versions = re.findall(r'^\s+[0-9a-f-]{36}: \[(.*)\]', out, re.M)
+        if len(versions) == 1 and 'UNREACHABLE' not in out and len(versions[0].split(',')) == len(nodes):
             break
         if time.time() > deadline:
-            raise AssertionError('{} schema versions after {} s'.format(len(versions), timeout))
+            raise AssertionError('no single schema version on every node after {} s:\n{}'.format(timeout, out))
         time.sleep(1)
-    node.nodetool('repair -full')
+    for node in nodes:
+        node.nodetool('repair -full -pr')
 
 
 def stop_nodes_for_rollback_to_dse(nodes, **stop_args):

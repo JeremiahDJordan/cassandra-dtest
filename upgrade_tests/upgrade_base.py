@@ -202,6 +202,8 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
 
         node1.set_install_dir(version=self.UPGRADE_PATH.upgrade_version)
         self.install_legacy_parsing(node1)
+        if self.is_dse_mode_path():
+            set_jvm_options([node1])
 
         # this is a bandaid; after refactoring, upgrades should account for protocol version
         new_version_from_build = get_version_from_build(node1.get_install_dir())
