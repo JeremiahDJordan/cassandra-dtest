@@ -5,6 +5,8 @@ import re
 import shutil
 import time
 
+from ccmlib.dse.dse_cluster import DseCluster
+
 from .upgrade_manifest import DSE_6_9
 
 logger = logging.getLogger(__name__)
@@ -102,3 +104,15 @@ def set_dse_internode_ssl(cluster, meta):
     if meta.family == DSE_6_9:
         options['enable_legacy_ssl_storage_port'] = True
     cluster._update_config()
+
+
+def set_dse_nodesync(cluster):
+    """
+    Turns DSE's NodeSync service off while the cluster is a DSE cluster, as the upgrade procedure does: it sends DSE's
+    own messages to the other nodes. Converged core 5.0 doesn't take the option. Called on a change of the cluster's
+    class, before its install is set, so the option isn't persisted here.
+    """
+    if isinstance(cluster, DseCluster):
+        cluster._config_options['nodesync'] = {'enabled': False}
+    else:
+        cluster._config_options.pop('nodesync', None)

@@ -11,7 +11,7 @@ from abc import ABCMeta
 
 from ccmlib.common import get_available_jdk_versions, get_jdk_version_int, get_version_from_build, is_win, update_java_version
 
-from .dse_procedure import stop_dse_node_for_upgrade
+from .dse_procedure import set_dse_nodesync, stop_dse_node_for_upgrade
 from .upgrade_manifest import CASSANDRA_4_0, DSE_FAMILIES, HCD_1, get_cluster_class, upgrade_options
 
 from dtest import Tester, create_ks
@@ -306,5 +306,6 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
             self.cluster.__class__ = meta_family_class
             # todo – move to `Cluster.reinit()` (so subclasses can reinit their own fields)
             self.cluster._cassandra_version = self.cluster.dse_username = self.cluster.dse_password = self.cluster.opscenter = None
+            set_dse_nodesync(self.cluster)
             return True
         return False
