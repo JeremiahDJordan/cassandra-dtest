@@ -1,0 +1,18 @@
+#
+# Keeps the batches stored in the batchlog: never removes nor replays them.
+#
+RULE ignore batch removal
+CLASS org.apache.cassandra.batchlog.BatchRemoveVerbHandler
+METHOD doVerb
+AT ENTRY
+IF TRUE
+DO return
+ENDRULE
+
+RULE no batchlog replay
+CLASS org.apache.cassandra.batchlog.BatchlogManager
+METHOD replayFailedBatches
+AT ENTRY
+IF TRUE
+DO return
+ENDRULE
