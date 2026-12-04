@@ -455,12 +455,8 @@ class TestUpgrade(Tester):
         elif cluster.cassandra_version() >= '2.2':
             cluster.set_configuration_options({'enable_user_defined_functions': 'true'})
 
-        if internode_ssl:
-            logger.debug("***using internode ssl***")
-            generate_ssl_stores(self.fixture_dtest_setup.test_path)
-            self.cluster.enable_internode_ssl(self.fixture_dtest_setup.test_path)
-            if self.test_version_metas[0].family in DSE_FAMILIES:
-                set_dse_internode_ssl(self.cluster, self.test_version_metas[0])
+        if internode_ssl and populate:
+            self._enable_internode_ssl()
 
         if populate:
             # Start with 3 node cluster
@@ -552,6 +548,13 @@ class TestUpgrade(Tester):
             self._log_current_ver(version_meta)
 
         cluster.stop()
+
+    def _enable_internode_ssl(self):
+        logger.debug("***using internode ssl***")
+        generate_ssl_stores(self.fixture_dtest_setup.test_path)
+        self.cluster.enable_internode_ssl(self.fixture_dtest_setup.test_path)
+        if self.test_version_metas[0].family in DSE_FAMILIES:
+            set_dse_internode_ssl(self.cluster, self.test_version_metas[0])
 
     def tearDown(self):
         # just to be super sure we get cleaned up
@@ -982,6 +985,22 @@ class BootstrapMixin(object):
                 );""")
 
 
+class MultiDcInternodeSslMixin(object):
+    """
+    Can be mixed into TestUpgrade for a rolling upgrade of two data centers that encrypt and compress only the
+    connections between data centers.
+    """
+
+    def test_rolling_upgrade_multidc_with_internode_ssl(self):
+        self.prepare()
+        self._enable_internode_ssl()
+        self.cluster.set_configuration_options({'server_encryption_options': {'internode_encryption': 'dc'},
+                                                'internode_compression': 'dc'})
+        self.cluster.populate([2, 2])
+        [node.start(use_jna=True, wait_for_binary_proto=True) for node in self.cluster.nodelist()]
+        self.upgrade_scenario(populate=False, rolling=True, internode_ssl=True)
+
+
 def create_upgrade_class(clsname, version_metas, protocol_version,
                          bootstrap_test=False, extra_config=None):
     """
@@ -1001,6 +1020,8 @@ def create_upgrade_class(clsname, version_metas, protocol_version,
         parent_classes = (TestUpgrade, BootstrapMixin)
     else:
         parent_classes = (TestUpgrade,)
+    if version_metas[0].family in DSE_FAMILIES:
+        parent_classes += (MultiDcInternodeSslMixin,)
 
     # short names for debug output
     parent_class_names = [cls.__name__ for cls in parent_classes]
