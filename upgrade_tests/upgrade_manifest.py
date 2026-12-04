@@ -69,7 +69,8 @@ def upgrade_options(starting_meta, meta):
     """
     The configuration options of a node on `meta` in a cluster that started on `starting_meta`. Converged core 5.0 runs
     in the storage_compatibility_mode of the upgrade path until every node runs it: CASSANDRA_4 from Apache Cassandra
-    4.0 and 4.1, CASSANDRA_5 from Apache Cassandra 5.0 and HCD_1 from converged core 4.0 and HCD 1.
+    4.0 and 4.1, CASSANDRA_5 from Apache Cassandra 5.0 and HCD_1 from converged core 4.0 and HCD 1, without HCD's
+    guardrails options, which 5.0 doesn't take.
     """
     if meta.family != CC5:
         return {}
@@ -78,7 +79,7 @@ def upgrade_options(starting_meta, meta):
     if starting_meta.family == CASSANDRA_5_0:
         return {'storage_compatibility_mode': 'CASSANDRA_5'}
     if starting_meta.family in (CC4, HCD_1):
-        return {'storage_compatibility_mode': 'HCD_1'}
+        return {'storage_compatibility_mode': 'HCD_1', 'guardrails': None}
     return {}
 
 
