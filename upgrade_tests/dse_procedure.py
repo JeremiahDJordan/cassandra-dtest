@@ -9,6 +9,7 @@ import zipfile
 
 from ccmlib import common
 from ccmlib.dse.dse_cluster import DseCluster
+from ccmlib.dse.dse_node import DseNode
 
 from .upgrade_manifest import DSE_6_9, DSE_MODES
 
@@ -21,6 +22,12 @@ DSE_JVM_OPTIONS = ('-Ddse.disable_endpoint_group_range_reads=true',)
 # a handshake line of DSE's debug.log: its time, the peer's address and the messaging version
 HANDSHAKE = re.compile(r'(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),\d+ .*Starting handshake with peer \([^,]*,/([0-9.]+)[^)]*\)'
                        r'.*handshake version: ([^,\s]+)')
+DSE_AUTH_CLASSES = {'authenticator': 'com.datastax.bdp.cassandra.auth.DseAuthenticator',
+                    'authorizer': 'com.datastax.bdp.cassandra.auth.DseAuthorizer',
+                    'role_manager': 'com.datastax.bdp.cassandra.auth.DseRoleManager'}
+CASSANDRA_AUTH_CLASSES = {'authenticator': 'PasswordAuthenticator',
+                          'authorizer': 'CassandraAuthorizer',
+                          'role_manager': 'CassandraRoleManager'}
 
 
 def _wait_for_hints_delivered(node, command, none_left, timeout=300):
@@ -216,6 +223,17 @@ def set_dse_nodesync(cluster):
         cluster._config_options['nodesync'] = {'enabled': False}
     else:
         cluster._config_options.pop('nodesync', None)
+
+
+def set_auth_classes(cluster, node):
+    """
+    Runs a node of a cluster whose dse.yaml enables authentication on DSE's authentication classes on DSE, and on
+    PasswordAuthenticator, CassandraAuthorizer and CassandraRoleManager on converged core 5.0, as the upgrade from DSE
+    does.
+    """
+    if not cluster._dse_config_options.get('authentication_options', {}).get('enabled'):
+        return
+    node.set_configuration_options(DSE_AUTH_CLASSES if isinstance(node, DseNode) else CASSANDRA_AUTH_CLASSES)
 
 
 def _moved_dse_commit_log(node):
