@@ -53,6 +53,38 @@ DSE_ROLLBACK_OPTIONS_TO_PRUNE = [
 ]
 
 
+SCHEMA_TABLES = ('keyspaces', 'tables', 'columns', 'dropped_columns', 'indexes', 'types', 'functions', 'aggregates')
+
+# a change of each kind DSE and the DSE mode both take
+SCHEMA_CHANGES = [
+    "CREATE KEYSPACE {ks} WITH replication = {{'class': 'SimpleStrategy', 'replication_factor': 3}}",
+    "CREATE KEYSPACE {ks}_dropped WITH replication = {{'class': 'SimpleStrategy', 'replication_factor': 3}}",
+    "DROP KEYSPACE {ks}_dropped",
+    "CREATE TYPE {ks}.addr (street text, zip int)",
+    "ALTER TYPE {ks}.addr ADD city text",
+    "CREATE TABLE {ks}.t (k int, c int, v text, n int, a frozen<addr>, m map<text, int>, PRIMARY KEY (k, c))",
+    "CREATE TABLE {ks}.opts (k int PRIMARY KEY, v int) WITH compaction = {{'class': 'LeveledCompactionStrategy', 'sstable_size_in_mb': '64'}}"
+    " AND compression = {{'class': 'DeflateCompressor'}} AND gc_grace_seconds = 3600 AND speculative_retry = '50ms'",
+    "CREATE TABLE {ks}.dropped (k int PRIMARY KEY, v int)",
+    "DROP TABLE {ks}.dropped",
+    "ALTER TABLE {ks}.t ADD x int",
+    "ALTER TABLE {ks}.t ADD y list<int>",
+    "ALTER TABLE {ks}.t DROP y",
+    "ALTER TABLE {ks}.t WITH comment = 'altered'",
+    "CREATE INDEX t_n ON {ks}.t (n)",
+    "CREATE INDEX t_m ON {ks}.t (keys(m))",
+    "CREATE CUSTOM INDEX t_v ON {ks}.t (v) USING 'StorageAttachedIndex' WITH OPTIONS = {{'case_sensitive': 'false'}}",
+    "CREATE FUNCTION {ks}.plus1 (a int) RETURNS NULL ON NULL INPUT RETURNS int LANGUAGE java AS 'return a + 1;'",
+    "CREATE FUNCTION {ks}.st (s int, v int) CALLED ON NULL INPUT RETURNS int LANGUAGE java AS 'return (s == null ? 0 : s) + (v == null ? 0 : v);'",
+    "CREATE AGGREGATE {ks}.total (int) SFUNC st STYPE int INITCOND 0",
+]
+# no vector rows are written: a vector index fails to flush with several data directories, as ccm sets them
+VECTOR_SCHEMA_CHANGES = [
+    "CREATE TABLE {ks}.vec (k int PRIMARY KEY, e vector<float, 2>)",
+    "CREATE CUSTOM INDEX vec_e ON {ks}.vec (e) USING 'StorageAttachedIndex'",
+]
+
+
 @pytest.mark.upgrade_test
 @pytest.mark.resource_intensive
 class TestDowngrade(Tester):
@@ -954,6 +986,116 @@ class DseRollbackMixin(object):
             with pytest.raises(Unauthorized):
                 session.execute(query)
         session.cluster.shutdown()
+
+    def test_rollback_with_schema_changes(self):
+        """
+        Schema changes of every kind made on a node in the DSE mode and on a DSE node while they are mixed apply on every
+        node, with one schema version: DSE takes the mode node's pushes, the mode node takes DSE's, and a DSE node that
+        missed a change pulls it from the mode node. DSE loads the new schema at its restarts, and the mode node starts
+        on DSE with it after the rollback. A table created without a compaction gets DSE's default.
+        """
+        self.prepare()
+        target_meta = self.test_version_metas[1]
+        vectors = target_meta.family == DSE_6_9
+        cluster = self.cluster
+        cluster.set_configuration_options({'enable_user_defined_functions': True})
+        cluster.populate(3)
+        set_jvm_options(cluster.nodelist(), *DSE_JVM_OPTIONS)
+        [node.start(use_jna=True, wait_for_binary_proto=True) for node in cluster.nodelist()]
+        node1, node2, node3 = cluster.nodelist()
+        self.dse_location = dse_snitch_location(cluster, node1)
+
+        self.upgrade_to_starting_version(nodes=[node1])
+
+        for node, keyspace in ((node1, 'ddl_mode'), (node2, 'ddl_dse')):
+            session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
+            for statement in SCHEMA_CHANGES + (VECTOR_SCHEMA_CHANGES if vectors else []):
+                session.execute(statement.format(ks=keyspace))
+            assert session.cluster.control_connection.wait_for_schema_agreement(wait_time=60)
+            session.cluster.shutdown()
+        self._assert_same_schema(keyspaces=('ddl_mode', 'ddl_dse'))
+        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
+        with pytest.raises(InvalidRequest, match="doesn't support: table ddl_mode.ucs: compaction strategy org.apache.cassandra.db.compaction.UnifiedCompactionStrategy"):
+            session.execute("CREATE TABLE ddl_mode.ucs (k int PRIMARY KEY) WITH compaction = {'class': 'UnifiedCompactionStrategy'}")
+        session.cluster.shutdown()
+        for node in (node1, node2, node3):
+            session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
+            compaction = session.execute("SELECT compaction FROM system_schema.tables WHERE keyspace_name = 'ddl_mode' AND table_name = 't'").one().compaction
+            assert compaction['class'] == 'org.apache.cassandra.db.compaction.SizeTieredCompactionStrategy', compaction
+            session.cluster.shutdown()
+        self._assert_schema_in_use()
+
+        # a DSE node that missed a change pulls it from the mode node, which took it from the DSE node that made it
+        node3.stop(wait_other_notice=True)
+        session = self.patient_exclusive_cql_connection(node2, protocol_version=self.protocol_version)
+        # the stopped node keeps its schema version, so the driver wouldn't see agreement
+        session.cluster.max_schema_agreement_wait = 0
+        session.execute("ALTER TABLE ddl_dse.t ADD z int", timeout=60)
+        session.execute("ALTER TABLE ddl_mode.t ADD z int", timeout=60)
+        session.cluster.shutdown()
+        self._assert_same_schema(keyspaces=('ddl_mode', 'ddl_dse'), nodes=(node1, node2))
+        node2.stop(wait_other_notice=True)
+        node3.start(wait_for_binary_proto=True)
+        self._assert_same_schema(keyspaces=('ddl_mode', 'ddl_dse'), nodes=(node1, node3))
+        session = self.patient_exclusive_cql_connection(node3, protocol_version=self.protocol_version)
+        for keyspace in ('ddl_mode', 'ddl_dse'):
+            assert_one(session, "SELECT column_name FROM system_schema.columns WHERE keyspace_name = '{}' AND table_name = 't' AND column_name = 'z'".format(keyspace), ['z'])
+        session.cluster.shutdown()
+        node2.start(wait_for_binary_proto=True)
+        self._assert_same_schema(keyspaces=('ddl_mode', 'ddl_dse'))
+        self._assert_schema_in_use()
+
+        self.downgrade_to_version(target_meta, partial=True, nodes=(node1,))
+        self._assert_same_schema(keyspaces=('ddl_mode', 'ddl_dse'))
+        self._assert_schema_in_use()
+
+    def _assert_same_schema(self, keyspaces, nodes=None, timeout=120):
+        """
+        Waits until the nodes, all by default, have the same schema version and the same rows of the keyspaces in their
+        schema tables.
+        """
+        deadline = time.time() + timeout
+        while True:
+            versions, rows = set(), []
+            for node in nodes or self.cluster.nodelist():
+                session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
+                versions.add(session.execute("SELECT schema_version FROM system.local").one().schema_version)
+                # the mode node also has columns DSE doesn't, which stay null
+                rows.append({(table, keyspace): sorted(str({k: v for k, v in row._asdict().items() if v is not None}) for row in session.execute(
+                                 "SELECT * FROM system_schema.{} WHERE keyspace_name = %s".format(table), [keyspace]))
+                             for table in SCHEMA_TABLES for keyspace in keyspaces})
+                session.cluster.shutdown()
+            if len(versions) == 1 and all(r == rows[0] for r in rows):
+                return
+            if time.time() > deadline:
+                differences = {key: [r[key] for r in rows] for key in rows[0] if any(r[key] != rows[0][key] for r in rows)}
+                raise AssertionError('schema versions {}, differing rows {}'.format(versions, differences))
+            time.sleep(2)
+
+    def _assert_schema_in_use(self):
+        """
+        Writes through each node into the tables made on the mode node and on DSE, and reads them through every node
+        with their indexes, function and aggregate.
+        """
+        nodes = self.cluster.nodelist()
+        for i, node in enumerate(nodes):
+            session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
+            for keyspace in ('ddl_mode', 'ddl_dse'):
+                session.execute(SimpleStatement("INSERT INTO {}.t (k, c, v, n, x, m, a) VALUES (%s, 1, %s, %s, 1, {{'key{}': 1}}, {{street: 'main', zip: 1, city: 'c'}})"
+                                                .format(keyspace, i), consistency_level=ConsistencyLevel.ALL),
+                                [i, 'Value{}'.format(i), 10 + i])
+                session.execute(SimpleStatement("INSERT INTO {}.opts (k, v) VALUES (%s, %s)".format(keyspace), consistency_level=ConsistencyLevel.ALL), [i, i])
+            session.cluster.shutdown()
+        for node in nodes:
+            session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
+            for keyspace in ('ddl_mode', 'ddl_dse'):
+                for i in range(len(nodes)):
+                    assert_one(session, "SELECT k FROM {}.t WHERE v = 'value{}'".format(keyspace, i), [i], cl=ConsistencyLevel.ALL)
+                    assert_one(session, "SELECT k FROM {}.t WHERE n = {}".format(keyspace, 10 + i), [i], cl=ConsistencyLevel.ALL)
+                    assert_one(session, "SELECT k FROM {}.t WHERE m CONTAINS KEY 'key{}'".format(keyspace, i), [i], cl=ConsistencyLevel.ALL)
+                    assert_one(session, "SELECT {}.plus1(n) FROM {}.t WHERE k = {}".format(keyspace, keyspace, i), [11 + i], cl=ConsistencyLevel.ALL)
+                assert_one(session, "SELECT {}.total(v) FROM {}.opts".format(keyspace, keyspace), [sum(range(len(nodes)))], cl=ConsistencyLevel.ALL)
+            session.cluster.shutdown()
 
 
 def create_downgrade_class(clsname, version_metas, protocol_version, extra_config=None):
