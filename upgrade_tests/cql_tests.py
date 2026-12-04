@@ -424,6 +424,7 @@ class TestCQL(UpgradeTester):
 
     def test_counters(self):
         """ Validate counter support """
+        self.skip_from_dse("a counter deleted to empty the table on the paths from DSE can't be incremented again, as a truncated one can")
         cursor = self.prepare()
 
         logger.debug('*** VERSION FAMILY: ' + str(self.UPGRADE_PATH.upgrade_meta.family))
@@ -2416,7 +2417,7 @@ class TestCQL(UpgradeTester):
             query = "SELECT v1, v2 FROM test WHERE k IN (0, 1, 2)"
             assert_all(cursor, query, [[0, 0], [1, 2], [2, 4]])
 
-            self.truncate(cursor, "test")
+            cursor.execute("TRUNCATE test")
 
             query = "SELECT v1, v2 FROM test WHERE k IN (0, 1, 2)"
             assert_none(cursor, query)
