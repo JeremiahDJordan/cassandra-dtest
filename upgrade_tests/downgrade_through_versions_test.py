@@ -18,8 +18,9 @@ from cassandra.query import BatchStatement, BatchType, SimpleStatement
 from dtest import Tester
 from tools.assertions import assert_all, assert_one
 from tools.misc import generate_ssl_stores
-from .dse_procedure import (dse_snitch_location, set_dse_internode_ssl, set_dse_location, set_dse_nodesync,
-                            stop_dse_nodes_for_upgrade, stop_nodes_for_rollback_to_dse, wait_for_hints_delivered)
+from .dse_procedure import (DSE_JVM_OPTIONS, dse_snitch_location, set_dse_internode_ssl, set_dse_location,
+                            set_dse_nodesync, set_jvm_options, stop_dse_nodes_for_upgrade,
+                            stop_nodes_for_rollback_to_dse, wait_for_hints_delivered)
 from .upgrade_manifest import (build_downgrade_pairs,
                                CC4, CC5, DSE_6_9, HCD_1, HCD_2, dse_mode_path,
                                get_cluster_class, upgrade_options)
@@ -154,6 +155,8 @@ class TestDowngrade(Tester):
 
         logger.debug('Creating cluster (%s)' % self.test_version_metas[1].version)
         cluster.populate(3)
+        if self.is_dse_mode_path():
+            set_jvm_options(cluster.nodelist(), *DSE_JVM_OPTIONS)
 
         [node.start(use_jna=True, wait_for_binary_proto=True) for node in cluster.nodelist()]
 
@@ -303,7 +306,7 @@ class TestDowngrade(Tester):
         """
         if self.is_dse_mode_path():
             node.set_configuration_options({opt: None for opt in DSE_ROLLBACK_OPTIONS_TO_PRUNE}, delete_empty=True)
-            node.set_environment_variable('JVM_EXTRA_OPTS', os.environ.get('JVM_EXTRA_OPTS', ''))
+            set_jvm_options([node], *DSE_JVM_OPTIONS)
             return
         for opt in CC5_CONFIG_OPTIONS_TO_PRUNE:
             node.set_configuration_options({opt: None})
@@ -507,15 +510,18 @@ class DseRollbackMixin(object):
         """
         A node in the DSE mode coordinates LWTs, a logged batch and writes to SAI indexed columns (and a vector column
         from DSE 6.9) while one DSE replica is down, delivers the hints it holds for it, and is rolled back to DSE.
-        Through the DSE nodes, reads at ALL, index and ANN queries and SERIAL reads return the rows; the replica that
-        was down has the hinted rows on its own; the rolled back node keeps its Paxos state, and its own sstables and
-        index files answer the reads and queries.
+        While it runs in the mode, the DSE nodes take no state change of it after its start, and SAI queries at ALL
+        return the rows through every node. Through the DSE nodes after the rollback, reads at ALL, index and ANN queries
+        and SERIAL reads return the rows; after the cluster restart DSE 6.9 needs, repair succeeds and the queries work
+        without DSE's JVM options; the replica that was down has the hinted rows on its own; the rolled back node keeps its
+        Paxos state, and its own sstables and index files answer the reads and queries.
         """
         self.prepare()
         target_meta = self.test_version_metas[1]
         vectors = target_meta.family == DSE_6_9
         cluster = self.cluster
         cluster.populate(3)
+        set_jvm_options(cluster.nodelist(), *DSE_JVM_OPTIONS)
         [node.start(use_jna=True, wait_for_binary_proto=True) for node in cluster.nodelist()]
         node1, node2, node3 = cluster.nodelist()
         self.dse_location = dse_snitch_location(cluster, node1)
@@ -523,6 +529,8 @@ class DseRollbackMixin(object):
         session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
         session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
         session.execute("CREATE TABLE ks.lwt (k int PRIMARY KEY, v int)")
+        session.execute("CREATE KEYSPACE repaired WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
+        session.execute("CREATE TABLE repaired.t (k int PRIMARY KEY)")
         session.execute("CREATE TABLE ks.t (k int PRIMARY KEY, v int{})".format(', e vector<float, 2>' if vectors else ''))
         session.execute("CREATE CUSTOM INDEX ON ks.t (v) USING 'StorageAttachedIndex'")
         if vectors:
@@ -530,7 +538,11 @@ class DseRollbackMixin(object):
         session.cluster.control_connection.wait_for_schema_agreement()
         session.cluster.shutdown()
 
+        mark = node2.mark_log()
         self.upgrade_to_starting_version(nodes=[node1])
+        jump = 'Node /{} state jump to NORMAL'.format(node1.address())
+        node2.watch_log_for(jump, from_mark=mark)
+        mark = node2.mark_log()
         node3.stop(wait_other_notice=True)
 
         session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
@@ -549,11 +561,17 @@ class DseRollbackMixin(object):
         # the replica that was down, alone, before any read through several replicas can repair it
         node3.start(wait_for_binary_proto=True)
         wait_for_hints_delivered(node1)
+        # DSE takes every gossiped state as a change, so the node in the DSE mode sends it only newer ones
+        assert not node2.grep_log(jump, from_mark=mark)
         node2.stop(wait_other_notice=True)
         node1.stop(wait_other_notice=True)
         self._assert_replica_rows(node3, vectors=False)
         node2.start(wait_for_binary_proto=True)
         node1.start(wait_for_binary_proto=True)
+        for node in (node1, node2, node3):
+            session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
+            assert_one(session, "SELECT k FROM ks.t WHERE v = 15", [15], cl=ConsistencyLevel.ALL)
+            session.cluster.shutdown()
 
         self.downgrade_to_version(target_meta, partial=True, nodes=(node1,))
 
@@ -564,6 +582,24 @@ class DseRollbackMixin(object):
             if vectors:
                 assert_one(session, "SELECT k FROM ks.t ORDER BY e ANN OF [1.0, 5.0] LIMIT 1", [5])
             self._assert_lwt_rows(session)
+            session.cluster.shutdown()
+
+        # DSE 6.9 nodes can keep a non-DSE messaging version for a node that went back, until the cluster restarts
+        if vectors:
+            # DSE 6.9 fails to flush a vector index over several data directories when it shuts down
+            self.fixture_dtest_setup.ignore_log_patterns = tuple(self.fixture_dtest_setup.ignore_log_patterns) + (
+                r'\[ks\.t\.\S+\] (Error while flushing index|Failed to complete an index build).*VectorPostings\.computeRowIds',)
+            set_jvm_options(cluster.nodelist())
+            for node in (node1, node2, node3):
+                node.stop()
+            for node in (node1, node2, node3):
+                node.start(wait_other_notice=True, wait_for_binary_proto=True)
+        node2.nodetool('repair repaired')
+        for node in (node1, node2, node3):
+            session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
+            assert_one(session, "SELECT k FROM ks.t WHERE v = 15", [15], cl=ConsistencyLevel.ALL)
+            if vectors:
+                assert_one(session, "SELECT k FROM ks.t ORDER BY e ANN OF [1.0, 5.0] LIMIT 1", [5])
             session.cluster.shutdown()
 
         session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)

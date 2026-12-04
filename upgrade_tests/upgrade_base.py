@@ -11,7 +11,8 @@ from abc import ABCMeta
 
 from ccmlib.common import get_available_jdk_versions, get_jdk_version_int, get_version_from_build, is_win, update_java_version
 
-from .dse_procedure import dse_to_cc4_ignore_log_patterns, set_dse_nodesync, stop_dse_nodes_for_upgrade
+from .dse_procedure import (DSE_JVM_OPTIONS, dse_to_cc4_ignore_log_patterns, set_dse_nodesync, set_jvm_options,
+                            stop_dse_nodes_for_upgrade)
 from .upgrade_manifest import CASSANDRA_4_0, DSE_FAMILIES, HCD_1, dse_mode_path, get_cluster_class, upgrade_options
 
 from dtest import Tester, create_ks
@@ -149,6 +150,8 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
                 cluster.set_configuration_options(values={option: supported_default_value})
 
         cluster.populate(nodes)
+        if self.is_dse_mode_path():
+            set_jvm_options(cluster.nodelist(), *DSE_JVM_OPTIONS)
         cluster.start()
 
         node1 = cluster.nodelist()[0]

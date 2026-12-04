@@ -21,9 +21,9 @@ from cassandra.query import SimpleStatement
 
 from dtest import Tester, needs_cms_initialize
 from tools.misc import generate_ssl_stores, new_node
-from .dse_procedure import (dse_snitch_location, dse_to_cc4_ignore_log_patterns, repair_after_upgrade, restore_environment,
-                            set_dse_internode_ssl, set_dse_location, set_dse_nodesync, stop_dse_nodes_for_upgrade,
-                            use_dse_51_jdk)
+from .dse_procedure import (DSE_JVM_OPTIONS, dse_snitch_location, dse_to_cc4_ignore_log_patterns, repair_after_upgrade,
+                            restore_environment, set_dse_internode_ssl, set_dse_location, set_dse_nodesync, set_jvm_options,
+                            stop_dse_nodes_for_upgrade, use_dse_51_jdk)
 from .upgrade_manifest import (build_upgrade_pairs, jdk_compatible_steps,
                                current_4_0_x, current_4_1_x, current_5_0_x,
                                indev_trunk,
@@ -466,6 +466,8 @@ class TestUpgrade(Tester):
             # Start with 3 node cluster
             logger.debug('Creating cluster (%s)' % self.test_version_metas[0].version)
             cluster.populate(3)
+            if self.is_dse_mode_path():
+                set_jvm_options(cluster.nodelist(), *DSE_JVM_OPTIONS)
             [node.start(use_jna=True, wait_for_binary_proto=True) for node in cluster.nodelist()]
         else:
             logger.debug("Skipping cluster creation (should already be built)")
@@ -961,6 +963,8 @@ class BootstrapMixin(object):
             cluster.set_configuration_options({'enable_user_defined_functions': 'true'})
 
         cluster.populate([2, 2])
+        if self.is_dse_mode_path():
+            set_jvm_options(cluster.nodelist(), *DSE_JVM_OPTIONS)
         [node.start(use_jna=True, wait_for_binary_proto=True) for node in self.cluster.nodelist()]
         self._multidc_schema_create()
         self.upgrade_scenario(populate=False, create_schema=False, after_upgrade_call=(self._bootstrap_new_node_multidc,))
@@ -1004,6 +1008,8 @@ class MultiDcInternodeSslMixin(object):
         self.cluster.set_configuration_options({'server_encryption_options': {'internode_encryption': 'dc'},
                                                 'internode_compression': 'dc'})
         self.cluster.populate([2, 2])
+        if self.is_dse_mode_path():
+            set_jvm_options(self.cluster.nodelist(), *DSE_JVM_OPTIONS)
         [node.start(use_jna=True, wait_for_binary_proto=True) for node in self.cluster.nodelist()]
         self.upgrade_scenario(populate=False, rolling=True, internode_ssl=True)
 

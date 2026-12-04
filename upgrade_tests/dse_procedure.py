@@ -13,6 +13,9 @@ GOSSIPING_PROPERTY_FILE_SNITCH = 'org.apache.cassandra.locator.GossipingProperty
 # converged core 4.0 opens its first connection to a DSE peer at messaging version 102, which DSE refuses with this
 # error before the node retries at DSE's version
 DSE_CC4_FIRST_HANDSHAKE_ERROR = r'Peer /?[0-9.]+(:\d+)? has a version \(102\) that is incompatible with the version this node can handle'
+# DSE counts an upgraded node as the DSE release it ran and sends it the SAI multi-range reads it sends only to DSE
+# nodes, unless the procedure turns them off
+DSE_JVM_OPTIONS = ('-Ddse.disable_endpoint_group_range_reads=true',)
 
 
 def _wait_for_hints_delivered(node, command, none_left, timeout=300):
@@ -140,18 +143,28 @@ def restore_environment(saved):
             os.environ[name] = value
 
 
+def set_jvm_options(nodes, *options):
+    """
+    Starts the nodes with `options` on top of the JVM options of the test run.
+    """
+    for node in nodes:
+        node.set_environment_variable('JVM_EXTRA_OPTS', ' '.join(o for o in (os.environ.get('JVM_EXTRA_OPTS', ''),) + options if o))
+
+
 def set_dse_location(node, location):
     """
-    Runs a converged core node from a DSE cluster on GossipingPropertyFileSnitch with DSE's data center and rack. The
-    properties file is outside the configuration directory, which ccm rewrites from the install.
+    Runs a converged core node from a DSE cluster on GossipingPropertyFileSnitch with DSE's data center and rack, when
+    the cluster runs on DSE's own snitch, and without DSE's JVM options. The properties file is outside the configuration
+    directory, which ccm rewrites from the install.
     """
     if location is None:
+        set_jvm_options([node])
         return
     properties = os.path.join(node.get_path(), 'dse-location.properties')
     with open(properties, 'w') as f:
         f.write('dc={}\nrack={}\n'.format(*location))
     node.set_configuration_options({'endpoint_snitch': GOSSIPING_PROPERTY_FILE_SNITCH})
-    node.set_environment_variable('JVM_EXTRA_OPTS', '{} -Dcassandra-rackdc.properties=file://{}'.format(os.environ.get('JVM_EXTRA_OPTS', ''), properties).strip())
+    set_jvm_options([node], '-Dcassandra-rackdc.properties=file://' + properties)
 
 
 def set_dse_internode_ssl(cluster, meta):
