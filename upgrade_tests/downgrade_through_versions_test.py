@@ -21,7 +21,7 @@ from dtest import Tester, mk_bman_path
 from tools.assertions import assert_all, assert_none, assert_one
 from tools.misc import generate_ssl_stores
 from .dse_procedure import (DSE_6_9_STALE_VERSION_HINT_ERROR, DSE_JVM_OPTIONS, assert_no_transaction_logs,
-                            dse_snitch_location, mark_from_dse, prepare_files_for_rollback_to_dse,
+                            dse_snitch_location, mark_from_dse, prepare_files_for_rollback_to_dse, repair_after_upgrade,
                             restart_after_rollback_to_dse_6_9, set_auth_classes, set_dse_internode_ssl,
                             set_dse_location, set_dse_nodesync, set_jvm_options, stop_dse_nodes_for_upgrade,
                             stop_nodes_for_rollback_to_dse, wait_for_dse_hints_delivered, wait_for_hints_delivered,
@@ -82,6 +82,45 @@ SCHEMA_CHANGES = [
 VECTOR_SCHEMA_CHANGES = [
     "CREATE TABLE {ks}.vec (k int PRIMARY KEY, e vector<float, 2>)",
     "CREATE CUSTOM INDEX vec_e ON {ks}.vec (e) USING 'StorageAttachedIndex'",
+]
+
+
+# DSE gives each view its format's hidden and required columns: t_v keys on a regular base column, t_f filters on one it
+# doesn't select, t2_k selects only the base key, t3_two keys on two regular base columns
+VIEW_SCHEMA = [
+    "CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 2}",
+    "CREATE TYPE ks.addr (street text, n int)",
+    "CREATE TABLE ks.t (k int, c int, v int, a int, b int, PRIMARY KEY (k, c))",
+    "CREATE TABLE ks.t2 (k int, c int, s int static, l list<int>, u frozen<addr>, x int, y int, PRIMARY KEY (k, c))",
+    "CREATE TABLE ks.t3 (k int, c int, v int, a int, PRIMARY KEY (k, c))",
+    "CREATE MATERIALIZED VIEW ks.t_v AS SELECT k, c, v, a FROM ks.t WHERE k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k, c)",
+    "CREATE MATERIALIZED VIEW ks.t_f AS SELECT k, c, a FROM ks.t WHERE k IS NOT NULL AND c IS NOT NULL AND b = 1 PRIMARY KEY (c, k)",
+    "CREATE MATERIALIZED VIEW ks.t2_k AS SELECT k, c FROM ks.t2 WHERE k IS NOT NULL AND c IS NOT NULL PRIMARY KEY (c, k)",
+    "CREATE MATERIALIZED VIEW ks.t3_two AS SELECT * FROM ks.t3 WHERE k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL AND a IS NOT NULL PRIMARY KEY (k, c, v, a)",
+]
+# made on a DSE node started with -Dcassandra.mv.create_legacy_schema=true, as DSE 6.0 and earlier made views
+LEGACY_VIEW = "CREATE MATERIALIZED VIEW ks.t_lt AS SELECT * FROM ks.t WHERE k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k, c)"
+# a base key's writes, in timestamp order: rows moved between view partitions, into and out of a filter, kept live by a
+# hidden column only and deleted
+VIEW_WRITES = [
+    "INSERT INTO ks.t (k, c, v, a, b) VALUES ({k}, 1, {k}, {k}, 1) USING TIMESTAMP {ts}",
+    "INSERT INTO ks.t (k, c, v, a, b) VALUES ({k}, 2, {k}, {k}, 0) USING TIMESTAMP {ts}",
+    "INSERT INTO ks.t (k, c, v, a, b) VALUES ({k}, 3, 7, 7, 1) USING TIMESTAMP {ts}",
+    "UPDATE ks.t USING TIMESTAMP {ts1} SET v = {moved} WHERE k = {k} AND c = 1",
+    "UPDATE ks.t USING TIMESTAMP {ts1} SET b = 1 WHERE k = {k} AND c = 2",
+    "DELETE a FROM ks.t USING TIMESTAMP {ts2} WHERE k = {k} AND c = 1",
+    "UPDATE ks.t USING TIMESTAMP {ts2} SET b = 0 WHERE k = {k} AND c = 1",
+    "UPDATE ks.t USING TTL 36000 AND TIMESTAMP {ts2} SET a = 9 WHERE k = {k} AND c = 2",
+    "DELETE FROM ks.t USING TIMESTAMP {ts2} WHERE k = {k} AND c = 3",
+    "INSERT INTO ks.t2 (k, c, s, l, u, x) VALUES ({k}, 1, {k}, [1, 2], {{street: 'a', n: 1}}, 1) USING TIMESTAMP {ts}",
+    "UPDATE ks.t2 USING TIMESTAMP {ts1} SET l = l + [3] WHERE k = {k} AND c = 1",
+    "UPDATE ks.t2 USING TIMESTAMP {ts1} SET x = 2 WHERE k = {k} AND c = 2",
+    "UPDATE ks.t2 USING TIMESTAMP {ts1} SET u = {{street: 'b', n: 2}} WHERE k = {k} AND c = 3",
+    "UPDATE ks.t2 USING TIMESTAMP {ts2} SET s = {moved} WHERE k = {k}",
+    "DELETE l FROM ks.t2 USING TIMESTAMP {ts2} WHERE k = {k} AND c = 1",
+    "UPDATE ks.t2 USING TIMESTAMP {ts2} SET x = null WHERE k = {k} AND c = 2",
+    "INSERT INTO ks.t3 (k, c, v, a) VALUES ({k}, 1, {k}, {k}) USING TIMESTAMP {ts}",
+    "UPDATE ks.t3 USING TIMESTAMP {ts1} SET a = {moved} WHERE k = {k} AND c = 1",
 ]
 
 
@@ -1141,6 +1180,196 @@ class DseRollbackMixin(object):
                     assert_one(session, "SELECT {}.plus1(n) FROM {}.t WHERE k = {}".format(keyspace, keyspace, i), [11 + i], cl=ConsistencyLevel.ALL)
                 assert_one(session, "SELECT {}.total(v) FROM {}.opts".format(keyspace, keyspace), [sum(range(len(nodes)))], cl=ConsistencyLevel.ALL)
             session.cluster.shutdown()
+
+
+    @pytest.mark.timeout(3000)
+    def test_rollback_with_views(self):
+        """
+        Materialized views DSE made, of its legacy format and of DSE 6.7's format with hidden columns, keep their rows
+        while two of four nodes run in the DSE mode and after they go back to DSE: writes through every node move rows
+        between view partitions, into and out of a filter, keep them live through a hidden column only and delete them,
+        also while a DSE node is down and gets hints, and after the base tables' sstables are compacted on the mode nodes
+        and one is truncated through a mode node. Reads at ALL through a DSE node and a mode node return the rows the
+        view definitions give from the base tables, with no digest mismatch between DSE and mode replicas, also after
+        the nodes that went back compact the views' sstables they wrote. The mode nodes refuse to change the base tables.
+        """
+        self.prepare()
+        target_meta = self.test_version_metas[1]
+        cluster = self.cluster
+        cluster.populate(4)
+        node1, node2, node3, node4 = cluster.nodelist()
+        set_jvm_options([node2, node3, node4], *DSE_JVM_OPTIONS)
+        set_jvm_options([node1], *(DSE_JVM_OPTIONS + ('-Dcassandra.mv.create_legacy_schema=true',)))
+        [node.start(use_jna=True, wait_for_binary_proto=True) for node in cluster.nodelist()]
+        self.dse_location = dse_snitch_location(cluster, node1)
+        self._create_views()
+        self._write_views(round=0)
+
+        self.upgrade_to_starting_version(nodes=[node2, node4])
+        self._write_views(round=1)
+        self._assert_views(coordinators=(node1, node2))
+        session = self.patient_exclusive_cql_connection(node2, protocol_version=self.protocol_version)
+        with pytest.raises(InvalidRequest, match='Refused in'):
+            session.execute("ALTER TABLE ks.t2 ADD n int")
+        session.cluster.shutdown()
+
+        # a DSE replica misses writes and gets them as hints from DSE and mode nodes
+        node3.stop(wait_other_notice=True)
+        self._write_views(round=2, nodes=(node1, node2, node4), cl=ConsistencyLevel.ONE)
+        node3.start(wait_other_notice=True, wait_for_binary_proto=True)
+        for node in (node1, node2, node4):
+            (wait_for_dse_hints_delivered if node is node1 else wait_for_hints_delivered)(node)
+        # the replica applies the view updates of the hinted base writes after the hints
+        time.sleep(5)
+        self._assert_views(coordinators=(node3, node4))
+
+        for node in (node2, node4):
+            node.flush()
+            node.compact()
+        session = self.patient_exclusive_cql_connection(node2, protocol_version=self.protocol_version)
+        session.execute(SimpleStatement("TRUNCATE ks.t2", consistency_level=ConsistencyLevel.ALL))
+        session.cluster.shutdown()
+        self._assert_views(coordinators=(node1, node2))
+        self._write_views(round=3)
+        self._assert_views(coordinators=(node1, node2))
+
+        self.downgrade_to_version(target_meta, partial=True, nodes=(node2, node4))
+        self._assert_views(coordinators=(node1, node2))
+        for node in (node2, node4):
+            node.nodetool('verify ks')
+            node.compact()
+        self._write_views(round=4)
+        self._assert_views(coordinators=(node3, node4))
+        if target_meta.family == DSE_6_9:
+            restart_after_rollback_to_dse_6_9(cluster, [node2, node4])
+            self._assert_views(coordinators=(node1, node2))
+
+    @pytest.mark.timeout(3000)
+    def test_upgrade_with_views(self):
+        """
+        Materialized views DSE made keep their rows through the upgrade from DSE to the DSE mode, UPGRADING and NONE, with
+        writes through every node at each step and reads at ALL with no digest mismatch. In NONE, a column added to a base
+        table gets a hidden column in the view that selects only the base key, which keeps a row live through it; a
+        column no view needs for its rows' liveness is dropped from the views too, and dropping a column of a base table
+        with a filtered view and a legacy view is refused.
+        """
+        self.prepare()
+        cluster = self.cluster
+        cluster.populate(4)
+        node1, node2, node3, node4 = cluster.nodelist()
+        set_jvm_options([node2, node3, node4], *DSE_JVM_OPTIONS)
+        set_jvm_options([node1], *(DSE_JVM_OPTIONS + ('-Dcassandra.mv.create_legacy_schema=true',)))
+        [node.start(use_jna=True, wait_for_binary_proto=True) for node in cluster.nodelist()]
+        self.dse_location = dse_snitch_location(cluster, node1)
+        self._create_views()
+        self._write_views(round=0)
+
+        self.upgrade_to_starting_version()
+        self._write_views(round=1)
+        self._assert_views(coordinators=(node1, node3))
+        for round, mode in enumerate(('UPGRADING', 'NONE'), start=2):
+            for node in cluster.nodelist():
+                node.drain()
+                node.stop(wait_other_notice=False)
+                node.set_configuration_options({'storage_compatibility_mode': mode})
+                node.start(wait_other_notice=400, wait_for_binary_proto=True)
+            self._write_views(round=round)
+            self._assert_views(coordinators=(node2, node4))
+        repair_after_upgrade(cluster)
+
+        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
+        session.execute("ALTER TABLE ks.t2 ADD n int")
+        assert_one(session, "SELECT column_name FROM system_schema.hidden_columns WHERE keyspace_name = 'ks' AND table_name = 't2_k' AND column_name = '.n'", ['.n'])
+        # a row live only through the new column, without a row marker
+        session.execute(SimpleStatement("UPDATE ks.t2 SET n = 1 WHERE k = 1000 AND c = 5", consistency_level=ConsistencyLevel.ALL))
+        session.execute("ALTER TABLE ks.t2 DROP y")
+        assert_none(session, "SELECT column_name FROM system_schema.hidden_columns WHERE keyspace_name = 'ks' AND table_name = 't2_k' AND column_name = '.y'")
+        with pytest.raises(InvalidRequest, match='materialized view'):
+            session.execute("ALTER TABLE ks.t DROP b")
+        session.cluster.shutdown()
+        self._assert_same_schema(keyspaces=('ks',))
+        time.sleep(5)
+        for node in (node2, node3):
+            session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
+            assert_one(session, "SELECT c, k FROM ks.t2_k WHERE c = 5", [5, 1000], cl=ConsistencyLevel.ALL)
+            session.cluster.shutdown()
+        self._write_views(round=4)
+        self._assert_views(coordinators=(node1, node4))
+
+    def _create_views(self):
+        node1, node2 = self.cluster.nodelist()[:2]
+        session = self.patient_exclusive_cql_connection(node2, protocol_version=self.protocol_version)
+        for statement in VIEW_SCHEMA:
+            session.execute(statement)
+        assert session.cluster.control_connection.wait_for_schema_agreement(wait_time=60)
+        session.cluster.shutdown()
+        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
+        session.execute(LEGACY_VIEW)
+        assert session.cluster.control_connection.wait_for_schema_agreement(wait_time=60)
+        assert_one(session, "SELECT version FROM system_schema.views WHERE keyspace_name = 'ks' AND view_name = 't_v'", [1])
+        assert_one(session, "SELECT version FROM system_schema.views WHERE keyspace_name = 'ks' AND view_name = 't_lt'", [0])
+        session.cluster.shutdown()
+        # the upgrade refuses to start a node with a view it hasn't built
+        deadline = time.time() + 120
+        for node in self.cluster.nodelist():
+            session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
+            while len(list(session.execute("SELECT view_name FROM system.built_views WHERE keyspace_name = 'ks'"))) < 5:
+                assert time.time() < deadline, 'views not built on {}'.format(node.name)
+                time.sleep(1)
+            session.cluster.shutdown()
+
+    def _write_views(self, round, nodes=None, cl=ConsistencyLevel.ALL):
+        """
+        Writes VIEW_WRITES of a new base key through each of the nodes, all by default, with timestamps after those of
+        the earlier rounds.
+        """
+        for i, node in enumerate(nodes or self.cluster.nodelist()):
+            k = 10 * round + i
+            ts = 1000000 * (round + 1)
+            session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
+            for write in VIEW_WRITES:
+                session.execute(SimpleStatement(write.format(k=k, moved=k + 100, ts=ts, ts1=ts + 1, ts2=ts + 2), consistency_level=cl))
+            session.cluster.shutdown()
+        # view updates reach the view replicas after the base write
+        time.sleep(5)
+
+    def _assert_views(self, coordinators):
+        """
+        Reads each partition of the views at ALL through each coordinator: the rows the view definitions give from the
+        base tables, with no digest mismatch.
+        """
+        session = self.patient_exclusive_cql_connection(coordinators[0], protocol_version=self.protocol_version)
+        all_cl = ConsistencyLevel.ALL
+        t = list(session.execute(SimpleStatement("SELECT k, c, v, a, b FROM ks.t", consistency_level=all_cl)))
+        t2 = list(session.execute(SimpleStatement("SELECT k, c FROM ks.t2", consistency_level=all_cl)))
+        t3 = list(session.execute(SimpleStatement("SELECT k, c, v, a FROM ks.t3", consistency_level=all_cl)))
+        session.cluster.shutdown()
+        # the keys of VIEW_WRITES' rounds, and the rows they move away from
+        keys = [10 * round + i for round in range(5) for i in range(len(self.cluster.nodelist()))]
+        expected = []
+        for v in set(keys) | {k + 100 for k in keys} | {7}:
+            expected.append(("SELECT v, k, c, a FROM ks.t_v WHERE v = {}".format(v), [[r.v, r.k, r.c, r.a] for r in t if r.v == v]))
+            expected.append(("SELECT v, k, c, a, b FROM ks.t_lt WHERE v = {}".format(v), [[r.v, r.k, r.c, r.a, r.b] for r in t if r.v == v]))
+        for c in (1, 2, 3, 5):
+            expected.append(("SELECT c, k, a FROM ks.t_f WHERE c = {}".format(c), [[r.c, r.k, r.a] for r in t if r.c == c and r.b == 1]))
+            expected.append(("SELECT c, k FROM ks.t2_k WHERE c = {}".format(c), [[r.c, r.k] for r in t2 if r.c == c]))
+        for k in keys:
+            expected.append(("SELECT k, c, v, a FROM ks.t3_two WHERE k = {}".format(k), [[r.k, r.c, r.v, r.a] for r in t3 if r.k == k and r.v is not None and r.a is not None]))
+
+        # the base tables, a partition that was never written included
+        for k in keys + [999]:
+            expected.append(("SELECT k, c, v, a, b FROM ks.t WHERE k = {}".format(k), [[r.k, r.c, r.v, r.a, r.b] for r in t if r.k == k]))
+
+        mismatches = []
+        for node in coordinators:
+            session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
+            for query, rows in expected:
+                result = session.execute(SimpleStatement(query, consistency_level=all_cl), trace=True)
+                assert sorted(list(row) for row in result) == sorted(rows), '{} through {}'.format(query, node.name)
+                if any('mismatch' in e.description.lower() for e in result.get_query_trace(max_wait_sec=60).events):
+                    mismatches.append('{} through {}'.format(query, node.name))
+            session.cluster.shutdown()
+        assert not mismatches, 'digest mismatches: {}'.format(mismatches)
 
 
 def create_downgrade_class(clsname, version_metas, protocol_version, extra_config=None):
