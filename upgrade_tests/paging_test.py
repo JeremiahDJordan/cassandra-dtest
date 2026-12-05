@@ -1485,6 +1485,8 @@ class TestPagingWithDeletions(BasePagingTester, PageAssertionMixin):
 
     def test_failure_threshold_deletions(self):
         """Test that paging throws a failure in case of tombstone threshold """
+        if self.RF < self.NODES:
+            self.skip_from_dse("DSE 6 doesn't fail this read over the tombstone threshold, and with RF below the node count only DSE nodes can be replicas")
         self.fixture_dtest_setup.allow_log_errors = True
         cursor = self.prepare(
             extra_config_options={'tombstone_failure_threshold': 500,
