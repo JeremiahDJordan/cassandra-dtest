@@ -3738,6 +3738,52 @@ class TestCQL(UpgradeTester):
                         continue
                     assert not [event for event in events if 'mismatch' in event.lower()], (keyspace, table, events)
 
+    def test_unqueried_cells_older_than_row_marker(self):
+        """
+        A read at ALL through either node of a column of a row whose other columns have cells older than its row marker
+        returns the column: under a live marker with a TTL, and a set column under a marker without TTL, with the marker
+        in the same source as the older cells or another, in memtables and in sstables. Reads through the upgraded node
+        have no digest mismatch, nor do reads through the old node under a marker without TTL in the older cells' source.
+        """
+        if self.RF == 1:
+            pytest.skip('a read at ALL compares digests only with several replicas')
+        if not self.is_dse_mode_path():
+            pytest.skip('replicas of other versions digest these cells differently')
+        self.cluster.set_datadir_count(1)
+        cursor = self.prepare()
+        # one data directory and no compaction keep the same sstables on every replica; each group writes above the
+        # timestamps of the groups before it, and a newer cell of another key makes every replica read the older cells
+        # flushed before their marker
+        cursor.execute("CREATE TABLE t (k int PRIMARY KEY, a int, c int, s set<int>) WITH compaction = {'class': 'SizeTieredCompactionStrategy', 'enabled': 'false'}")
+        # the row marker's USING clause and whether the older cells are flushed before it
+        scenarios = (('TTL 100000 AND ', False), ('', False), ('TTL 100000 AND ', True), ('', True))
+        for is_upgraded, cursor in self.do_upgrade(cursor):
+            logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
+            for flushed in (False, True):
+                first = len(scenarios) * (2 * (not is_upgraded) + flushed)
+                keys = range(first, first + len(scenarios))
+                older, newer = 10000 * first + 1000, 10000 * first + 2000
+                for (using, split), k in zip(scenarios, keys):
+                    if split:
+                        cursor.execute(SimpleStatement("UPDATE t USING TIMESTAMP {} SET a = 1, s = {{1}} WHERE k = {}".format(older, k), consistency_level=ConsistencyLevel.ALL))
+                cursor.execute(SimpleStatement("UPDATE t USING TIMESTAMP {} SET c = 0 WHERE k = -1".format(newer + 1), consistency_level=ConsistencyLevel.ALL))
+                self.cluster.flush()
+                for (using, split), k in zip(scenarios, keys):
+                    if not split:
+                        cursor.execute(SimpleStatement("UPDATE t USING TIMESTAMP {} SET a = 1, s = {{1}} WHERE k = {}".format(older, k), consistency_level=ConsistencyLevel.ALL))
+                    cursor.execute(SimpleStatement("INSERT INTO t (k, c) VALUES ({}, 3) USING {}TIMESTAMP {}".format(k, using, newer), consistency_level=ConsistencyLevel.ALL))
+                if flushed:
+                    self.cluster.flush()
+                for (using, split), k in zip(scenarios, keys):
+                    result = cursor.execute(SimpleStatement("SELECT c FROM t WHERE k = {}".format(k), consistency_level=ConsistencyLevel.ALL), trace=True)
+                    assert rows_to_list(result) == [[3]]
+                    # an old coordinator digests the older cells in the data the upgraded node sends it, unless a marker
+                    # without TTL in their source dropped them (JeremiahDJordan/cassandra#2037)
+                    if not is_upgraded and (using or split):
+                        continue
+                    events = [event.description for event in result.get_query_trace(max_wait_sec=120).events]
+                    assert not [event for event in events if 'mismatch' in event.lower()], (is_upgraded, k, using, split, flushed, events)
+
     def test_intersection_logic_returns_empty_result(self):
         """
         Test for bug in the column slice intersection logic where select with "in" clause wrongly returns empty result
