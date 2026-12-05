@@ -2,7 +2,6 @@ import glob
 import logging
 import os
 import re
-import shutil
 import time
 import yaml
 import zipfile
@@ -55,20 +54,54 @@ def _drain_and_stop(node, stop_args):
 def stop_dse_nodes_for_upgrade(nodes, **stop_args):
     """
     Stops DSE nodes to start them on converged core 5.0, as the upgrade from DSE does: client requests off, their stored
-    batches replayed and their hints delivered while they are all up, then each drained and its commit log segments
-    moved aside.
+    batches replayed and their hints delivered while they are all up, then each drained. DSE's commit log segments stay,
+    as converged core 5.0 replays and deletes them; each node is marked as one that came from DSE.
     """
     for node in nodes:
         node.nodetool('disablebinary')
         node.nodetool('replaybatchlog')
     for node in nodes:
-        _wait_for_hints_delivered(node, 'listendpointspendinghints', 'This node does not have hints for other endpoints')
+        wait_for_dse_hints_delivered(node)
     for node in nodes:
         _drain_and_stop(node, stop_args)
-        moved = _moved_dse_commit_log(node)
-        os.makedirs(moved, exist_ok=True)
-        for segment in _node_files(node, 'commitlogs/*'):
-            shutil.move(segment, moved)
+        mark_from_dse(node)
+
+
+def assert_no_transaction_logs(node):
+    """
+    Checks that a stopped node left no transaction log in its data directories, as the procedure does before the node
+    starts on another release.
+    """
+    txn_logs = _node_files(node, 'data*/**/*_txn_*.log')
+    assert not txn_logs, 'transaction logs left on {}: {}'.format(node.name, txn_logs)
+
+
+def wait_for_hints_files_gone(node, pattern, timeout=300):
+    """
+    Waits until the hints files of a node matching `pattern` are gone: delivered and deleted.
+    """
+    deadline = time.time() + timeout
+    while True:
+        left = _node_files(node, os.path.join('hints', pattern))
+        if not left:
+            return
+        if time.time() > deadline:
+            raise AssertionError('hints files left on {} after {} s: {}'.format(node.name, timeout, left))
+        time.sleep(1)
+
+
+def mark_from_dse(node):
+    """
+    Marks a node stopped on DSE as one that came from DSE, for `changes_refused`.
+    """
+    open(_from_dse_marker(node), 'w').close()
+
+
+def wait_for_dse_hints_delivered(node):
+    """
+    Waits until a DSE node holds no hints for any node.
+    """
+    _wait_for_hints_delivered(node, 'listendpointspendinghints', 'This node does not have hints for other endpoints')
 
 
 def wait_for_hints_delivered(node):
@@ -149,7 +182,8 @@ def stop_nodes_for_rollback_to_dse(nodes, **stop_args):
     """
     Stops converged core 5.0 nodes in a DSE compatibility mode to start them on the DSE release they came from, as the
     rollback does: client requests off and their hints delivered while they are all up, then each drained and the files
-    DSE doesn't read deleted (commit log segments, hints files, compaction controller configurations and saved caches).
+    DSE doesn't read deleted (compaction controller configurations and saved caches). The commit log segments and hints
+    files stay, as DSE replays and delivers them.
     """
     for node in nodes:
         node.nodetool('disablebinary')
@@ -157,10 +191,17 @@ def stop_nodes_for_rollback_to_dse(nodes, **stop_args):
         wait_for_hints_delivered(node)
     for node in nodes:
         _drain_and_stop(node, stop_args)
-        txn_logs = _node_files(node, 'data*/**/*_txn_*.log')
-        assert not txn_logs, 'transaction logs left on {} after the drain: {}'.format(node.name, txn_logs)
-        for f in _node_files(node, 'commitlogs/*', 'hints/*', 'metadata/*-controller-config.JSON', 'saved_caches/*'):
-            os.remove(f)
+        prepare_files_for_rollback_to_dse(node)
+
+
+def prepare_files_for_rollback_to_dse(node):
+    """
+    Checks that a stopped node in a DSE compatibility mode left no transaction log, and deletes the files DSE doesn't
+    read, as the rollback does after a drain or a crash.
+    """
+    assert_no_transaction_logs(node)
+    for f in _node_files(node, 'metadata/*-controller-config.JSON', 'saved_caches/*'):
+        os.remove(f)
 
 
 def dse_snitch_location(cluster, node):
@@ -223,18 +264,18 @@ def set_dse_nodesync(cluster):
         cluster._config_options.pop('nodesync', None)
 
 
-def _moved_dse_commit_log(node):
-    return os.path.join(node.get_path(), 'dse-commitlogs')
+def _from_dse_marker(node):
+    return os.path.join(node.get_path(), 'from-dse')
 
 
 def changes_refused(cluster):
     """
     Whether the upgrade from DSE forbids schema changes and TRUNCATE in the cluster: while a node runs in DSE_6_8 or
-    DSE_6_9, or in UPGRADING after one (it keeps DSE's commit log segments the upgrade moved aside).
+    DSE_6_9, or in UPGRADING after one.
     """
     for node in cluster.nodelist():
         with open(os.path.join(node.get_conf_dir(), common.CASSANDRA_CONF)) as f:
             mode = (yaml.safe_load(f) or {}).get('storage_compatibility_mode')
-        if mode in DSE_MODES or (mode == 'UPGRADING' and os.path.isdir(_moved_dse_commit_log(node))):
+        if mode in DSE_MODES or (mode == 'UPGRADING' and os.path.exists(_from_dse_marker(node))):
             return True
     return False
