@@ -874,6 +874,52 @@ class DseRollbackMixin(object):
         for table in ('ks.hint_kept', 'ks.lwt_kept'):
             assert_one(session, "SELECT k, v FROM " + table, [1, 1], cl=ConsistencyLevel.ONE)
 
+    def test_rollback_of_killed_node_after_truncate(self):
+        """
+        A node in the DSE mode logs writes to a table before and after a TRUNCATE, in a commit log segment that writes
+        to another table keep, and is killed and started on DSE. DSE replays the segment but for the writes to the
+        truncated table from before the truncation.
+        """
+        self.prepare()
+        target_meta = self.test_version_metas[1]
+        cluster = self.cluster
+        cluster.populate(3)
+        set_jvm_options(cluster.nodelist(), *DSE_JVM_OPTIONS)
+        [node.start(use_jna=True, wait_for_binary_proto=True) for node in cluster.nodelist()]
+        node1, node2, node3 = cluster.nodelist()
+        self.dse_location = dse_snitch_location(cluster, node1)
+
+        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
+        session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
+        for table in ('ks.truncated', 'ks.kept'):
+            session.execute("CREATE TABLE {} (k int PRIMARY KEY, v int)".format(table))
+        session.cluster.control_connection.wait_for_schema_agreement()
+        session.cluster.shutdown()
+
+        self.upgrade_to_starting_version(nodes=[node1])
+        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
+        for k in range(10):
+            for table in ('ks.truncated', 'ks.kept'):
+                session.execute(SimpleStatement("INSERT INTO {} (k, v) VALUES ({}, {})".format(table, k, k), consistency_level=ConsistencyLevel.ALL))
+        session.execute("TRUNCATE ks.truncated")
+        for table in ('ks.truncated', 'ks.kept'):
+            session.execute(SimpleStatement("INSERT INTO {} (k, v) VALUES (10, 10)".format(table), consistency_level=ConsistencyLevel.ALL))
+        session.cluster.shutdown()
+        # the periodic commit log sync runs every 10 seconds
+        time.sleep(15)
+        node1.stop(gently=False)
+        # ks.kept wasn't flushed, so its rows, and the segment with the writes from before the truncation, stay
+        flushed = glob.glob(os.path.join(node1.get_path(), 'data*', 'ks', 'kept-*', '*-Data.db'))
+        assert not flushed, 'ks.kept flushed on node1: {}'.format(flushed)
+
+        node2.stop(wait_other_notice=True)
+        node3.stop(wait_other_notice=True)
+        self.downgrade_to_version(target_meta, partial=True, nodes=(node1,), killed=True)
+        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
+        assert_one(session, "SELECT k, v FROM ks.truncated", [10, 10], cl=ConsistencyLevel.ONE)
+        assert_all(session, "SELECT k, v FROM ks.kept", [[k, k] for k in range(11)], cl=ConsistencyLevel.ONE, ignore_order=True)
+        session.cluster.shutdown()
+
     @staticmethod
     def _replicas(node, keyspace, table, key):
         out = node.nodetool('getendpoints {} {} {}'.format(keyspace, table, key))[0]
