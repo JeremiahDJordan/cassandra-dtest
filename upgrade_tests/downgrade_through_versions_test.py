@@ -15,7 +15,6 @@ from multiprocessing import Process, Queue
 from cassandra import AuthenticationFailed, ConsistencyLevel, InvalidRequest, Unauthorized, WriteTimeout
 from cassandra.cluster import NoHostAvailable
 from cassandra.query import BatchStatement, BatchType, SimpleStatement
-from ccmlib.dse.dse_node import DseNode
 
 from dtest import Tester, mk_bman_path
 from tools.assertions import assert_all, assert_none, assert_one
@@ -1213,16 +1212,12 @@ class DseRollbackMixin(object):
             expected.append(("SELECT k, c, v, a, b FROM ks.t WHERE k = {}".format(k), [[r.k, r.c, r.v, r.a, r.b] for r in t if r.k == k]))
 
         mismatches = []
-        dse_nodes = any(isinstance(node, DseNode) for node in self.cluster.nodelist())
         for node in coordinators:
             session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
             for query, rows in expected:
                 result = session.execute(SimpleStatement(query, consistency_level=all_cl), trace=True)
                 assert sorted(list(row) for row in result) == sorted(rows), '{} through {}'.format(query, node.name)
-                # a coordinator in the DSE mode sees digest mismatches on partitions without data while DSE nodes run, in
-                # any table
-                checked = rows or isinstance(node, DseNode) or not dse_nodes
-                if checked and any('mismatch' in e.description.lower() for e in result.get_query_trace(max_wait_sec=60).events):
+                if any('mismatch' in e.description.lower() for e in result.get_query_trace(max_wait_sec=60).events):
                     mismatches.append('{} through {}'.format(query, node.name))
             session.cluster.shutdown()
         assert not mismatches, 'digest mismatches: {}'.format(mismatches)
