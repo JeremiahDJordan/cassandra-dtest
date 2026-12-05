@@ -6,6 +6,7 @@ import time
 import urllib.request
 import urllib.parse
 import logging
+import psutil
 import random
 
 import ccmlib.common as common
@@ -16,9 +17,10 @@ JOLOKIA_JAR = os.path.join(os.path.dirname(__file__), '..', 'lib', 'jolokia-jvm-
 CLASSPATH_SEP = ';' if common.is_win() else ':'
 
 
-def jolokia_classpath():
-    if 'JAVA_HOME' in os.environ:
-        tools_jar = os.path.join(os.environ['JAVA_HOME'], 'lib', 'tools.jar')
+def jolokia_classpath(java_home=None):
+    java_home = java_home or os.environ.get('JAVA_HOME')
+    if java_home:
+        tools_jar = os.path.join(java_home, 'lib', 'tools.jar')
         return CLASSPATH_SEP.join((tools_jar, JOLOKIA_JAR))
     else:
         logger.warning("Environment variable $JAVA_HOME not present: jmx-based " +
@@ -26,11 +28,30 @@ def jolokia_classpath():
         return JOLOKIA_JAR
 
 
-def java_bin():
-    if 'JAVA_HOME' in os.environ:
-        return os.path.join(os.environ['JAVA_HOME'], 'bin', 'java')
+def java_bin(java_home=None):
+    java_home = java_home or os.environ.get('JAVA_HOME')
+    if java_home:
+        return os.path.join(java_home, 'bin', 'java')
     else:
         return 'java'
+
+
+def process_java_home(pid):
+    """
+    The JDK of the running JVM `pid`, which the agent must attach with, or None. Upgrade tests run nodes of different
+    versions on different JDKs.
+    """
+    if not pid:
+        return None
+    try:
+        exe = psutil.Process(pid).exe()
+    except psutil.Error:
+        return None
+    if not exe:
+        return None
+    java_home = os.path.dirname(os.path.dirname(exe))
+    # JDK 8 runs the java of its jre directory, and keeps tools.jar beside it
+    return os.path.dirname(java_home) if os.path.basename(java_home) == 'jre' else java_home
 
 
 def make_mbean(package, type, **kwargs):
@@ -206,8 +227,9 @@ class JolokiaAgent(object):
             raise Exception("Port 8778 still in use on {}, unable to find another available port in range 8000-9000, cannot launch jolokia".format(socket.gethostname()))
 
         logger.info("Port %s open for jolokia" % port)
-        args = (java_bin(),
-                '-cp', jolokia_classpath(),
+        java_home = process_java_home(self.node.pid)
+        args = (java_bin(java_home),
+                '-cp', jolokia_classpath(java_home),
                 'org.jolokia.jvmagent.client.AgentLauncher',
                 '--host', self.node.network_interfaces['binary'][0],
                 '--port', str(port),
@@ -235,8 +257,9 @@ class JolokiaAgent(object):
         """
         Stops the Jolokia agent.
         """
-        args = (java_bin(),
-                '-cp', jolokia_classpath(),
+        java_home = process_java_home(self.node.pid)
+        args = (java_bin(java_home),
+                '-cp', jolokia_classpath(java_home),
                 'org.jolokia.jvmagent.client.AgentLauncher',
                 'stop', str(self.node.pid))
         try:
