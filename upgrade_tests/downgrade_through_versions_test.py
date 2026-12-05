@@ -18,8 +18,8 @@ from cassandra.query import BatchStatement, BatchType, SimpleStatement
 from dtest import Tester
 from tools.assertions import assert_all, assert_one
 from tools.misc import generate_ssl_stores
-from .dse_procedure import (DSE_JVM_OPTIONS, dse_snitch_location, set_dse_internode_ssl, set_dse_location,
-                            set_dse_nodesync, set_jvm_options, stop_dse_nodes_for_upgrade,
+from .dse_procedure import (DSE_JVM_OPTIONS, dse_snitch_location, restart_after_rollback_to_dse_6_9, set_dse_internode_ssl,
+                            set_dse_location, set_dse_nodesync, set_jvm_options, stop_dse_nodes_for_upgrade,
                             stop_nodes_for_rollback_to_dse, wait_for_hints_delivered)
 from .upgrade_manifest import (build_downgrade_pairs,
                                CC4, CC5, DSE_6_9, HCD_1, HCD_2, dse_mode_path,
@@ -191,6 +191,9 @@ class TestDowngrade(Tester):
             self.cluster.set_install_dir(version=target_meta.version)
             self.install_nodetool_legacy_parsing()
             self.fixture_dtest_setup.reinitialize_cluster_for_different_version()
+            if self.is_dse_mode_path() and target_meta.family == DSE_6_9:
+                restart_after_rollback_to_dse_6_9(self.cluster, self.cluster.nodelist())
+                self._check_on_subprocs(self.fixture_dtest_setup.subprocs)
 
             # Stop write processes
             write_proc.terminate()
@@ -209,6 +212,11 @@ class TestDowngrade(Tester):
             self.cluster.set_install_dir(version=target_meta.version)
             self.install_nodetool_legacy_parsing()
             self.fixture_dtest_setup.reinitialize_cluster_for_different_version()
+            if self.is_dse_mode_path() and target_meta.family == DSE_6_9:
+                # the data as rolled back, before the repair
+                self._check_values()
+                self._check_counters()
+                restart_after_rollback_to_dse_6_9(self.cluster, self.cluster.nodelist())
 
             self._check_values()
             self._check_counters()
@@ -512,7 +520,7 @@ class DseRollbackMixin(object):
         from DSE 6.9) while one DSE replica is down, delivers the hints it holds for it, and is rolled back to DSE.
         While it runs in the mode, the DSE nodes take no state change of it after its start, and SAI queries at ALL
         return the rows through every node. Through the DSE nodes after the rollback, reads at ALL, index and ANN queries
-        and SERIAL reads return the rows; after the cluster restart DSE 6.9 needs, repair succeeds and the queries work
+        and SERIAL reads return the rows; after the ordered restart DSE 6.9 needs, repair succeeds and the queries work
         without DSE's JVM options; the replica that was down has the hinted rows on its own; the rolled back node keeps its
         Paxos state, and its own sstables and index files answer the reads and queries.
         """
@@ -601,17 +609,13 @@ class DseRollbackMixin(object):
             self._assert_lwt_rows(session)
             session.cluster.shutdown()
 
-        # DSE 6.9 nodes can keep a non-DSE messaging version for a node that went back, until the cluster restarts
         if vectors:
             # DSE 6.9 fails to flush a vector index over several data directories when it shuts down
             self.fixture_dtest_setup.ignore_log_patterns = tuple(self.fixture_dtest_setup.ignore_log_patterns) + (
                 r'\[ks\.t\.\S+\] (Error while flushing index|Failed to complete an index build).*VectorPostings\.computeRowIds',)
-            set_jvm_options(cluster.nodelist())
-            for node in (node1, node2, node3):
-                node.stop()
-            for node in (node1, node2, node3):
-                node.start(wait_other_notice=True, wait_for_binary_proto=True)
-        node2.nodetool('repair repaired')
+            restart_after_rollback_to_dse_6_9(cluster, [node1])
+        else:
+            node2.nodetool('repair repaired')
         for node in (node1, node2, node3):
             session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
             assert_one(session, "SELECT k FROM ks.t WHERE v = 15", [15], cl=ConsistencyLevel.ALL)
