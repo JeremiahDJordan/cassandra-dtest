@@ -3689,6 +3689,26 @@ class TestCQL(UpgradeTester):
             # TODO: check result once we have an easy way to do it. For now we just check it doesn't crash
             cursor.execute("SELECT * FROM test")
 
+    def test_frozen_udt_written_before_alter_type_add(self):
+        """
+        A frozen UDT value written before ALTER TYPE ... ADD reads at ALL through either node with no digest mismatch.
+        """
+        if self.RF == 1:
+            pytest.skip('a read at ALL compares digests only with several replicas')
+        cursor = self.prepare()
+        cursor.execute("CREATE TYPE pair (a int, b int)")
+        cursor.execute("CREATE TABLE test (k int PRIMARY KEY, v frozen<pair>)")
+        cursor.execute(SimpleStatement("INSERT INTO test (k, v) VALUES (0, {a: 1, b: 2})", consistency_level=ConsistencyLevel.ALL))
+        cursor.execute("ALTER TYPE pair ADD c int")
+
+        for is_upgraded, cursor in self.do_upgrade(cursor):
+            logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
+            result = cursor.execute(SimpleStatement("SELECT k, v.a, v.b, v.c FROM test WHERE k = 0", consistency_level=ConsistencyLevel.ALL),
+                                    trace=True)
+            assert rows_to_list(result) == [[0, 1, 2, None]]
+            events = [event.description for event in result.get_query_trace(max_wait_sec=120).events]
+            assert not [event for event in events if 'mismatch' in event.lower()], events
+
     def test_intersection_logic_returns_empty_result(self):
         """
         Test for bug in the column slice intersection logic where select with "in" clause wrongly returns empty result
