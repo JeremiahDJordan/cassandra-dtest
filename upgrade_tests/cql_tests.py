@@ -35,6 +35,8 @@ from .upgrade_manifest import build_upgrade_pairs, CASSANDRA_4_0, CASSANDRA_4_1,
 since = pytest.mark.since
 logger = logging.getLogger(__name__)
 
+DSE_REFUSES_COMPACT_STORAGE = "DSE 6 refuses COMPACT STORAGE tables"
+
 
 class TestCQL(UpgradeTester):
 
@@ -127,6 +129,7 @@ class TestCQL(UpgradeTester):
 
     def test_noncomposite_static_cf(self):
         """ Test non-composite static CF syntax """
+        self.skip_from_dse_6(DSE_REFUSES_COMPACT_STORAGE)
         cursor = self.prepare()
 
         # Create
@@ -176,6 +179,7 @@ class TestCQL(UpgradeTester):
 
     def test_dynamic_cf(self):
         """ Test non-composite dynamic CF syntax """
+        self.skip_from_dse_6(DSE_REFUSES_COMPACT_STORAGE)
         cursor = self.prepare()
 
         cursor.execute("""
@@ -214,6 +218,7 @@ class TestCQL(UpgradeTester):
 
     def test_dense_cf(self):
         """ Test composite 'dense' CF syntax """
+        self.skip_from_dse_6(DSE_REFUSES_COMPACT_STORAGE)
         cursor = self.prepare()
 
         cursor.execute("""
@@ -313,6 +318,7 @@ class TestCQL(UpgradeTester):
     @pytest.mark.no_vnodes
     def test_limit_ranges(self):
         """ Validate LIMIT option for 'range queries' in SELECT statements """
+        self.skip_from_dse_6(DSE_REFUSES_COMPACT_STORAGE)
         cursor = self.prepare(ordered=True)
 
         cursor.execute("""
@@ -340,6 +346,7 @@ class TestCQL(UpgradeTester):
 
     def test_limit_multiget(self):
         """ Validate LIMIT option for 'multiget' in SELECT statements """
+        self.skip_from_dse_6(DSE_REFUSES_COMPACT_STORAGE)
         cursor = self.prepare()
 
         cursor.execute("""
@@ -527,6 +534,7 @@ class TestCQL(UpgradeTester):
 
     def test_exclusive_slice(self):
         """ Test SELECT respects inclusive and exclusive bounds """
+        self.skip_from_dse_6(DSE_REFUSES_COMPACT_STORAGE)
         cursor = self.prepare()
 
         cursor.execute("""
@@ -564,6 +572,7 @@ class TestCQL(UpgradeTester):
 
     def test_in_clause_wide_rows(self):
         """ Check IN support for 'wide rows' in SELECT statement """
+        self.skip_from_dse_6(DSE_REFUSES_COMPACT_STORAGE)
         cursor = self.prepare()
 
         cursor.execute("""
@@ -613,6 +622,7 @@ class TestCQL(UpgradeTester):
 
     def test_order_by(self):
         """ Check ORDER BY support in SELECT statement """
+        self.skip_from_dse_6(DSE_REFUSES_COMPACT_STORAGE)
         cursor = self.prepare()
 
         cursor.execute("""
@@ -665,6 +675,7 @@ class TestCQL(UpgradeTester):
         More ORDER BY checks
         @jira_ticket CASSANDRA-4160
         """
+        self.skip_from_dse_6(DSE_REFUSES_COMPACT_STORAGE)
         cursor = self.prepare()
 
         cursor.execute("""
@@ -900,6 +911,7 @@ class TestCQL(UpgradeTester):
         Test simple deletion and in particular check for #4193 bug
         @jira_ticket CASSANDRA-4193
         """
+        self.skip_from_dse_6(DSE_REFUSES_COMPACT_STORAGE)
         cursor = self.prepare()
 
         cursor.execute("""
@@ -1678,6 +1690,7 @@ class TestCQL(UpgradeTester):
         Check table with only a PK (part of #4361)
         @jira_ticket CASSANDRA-4361
         """
+        self.skip_from_dse_6(DSE_REFUSES_COMPACT_STORAGE)
         cursor = self.prepare(ordered=True)
 
         cursor.execute("""
@@ -2051,6 +2064,7 @@ class TestCQL(UpgradeTester):
         Test for #4716 bug and more generally for good behavior of ordering
         @jira_ticket CASSANDRA-4716
         """
+        self.skip_from_dse_6(DSE_REFUSES_COMPACT_STORAGE)
         cursor = self.prepare()
         cursor.execute("""
             CREATE TABLE test1 (
@@ -2124,6 +2138,7 @@ class TestCQL(UpgradeTester):
         @jira_ticket CASSANDRA-4760
         @jira_ticket CASSANDRA-4759
         """
+        self.skip_from_dse_6(DSE_REFUSES_COMPACT_STORAGE)
         cursor = self.prepare()
         cursor.execute("""
             CREATE TABLE test (
@@ -2495,6 +2510,7 @@ class TestCQL(UpgradeTester):
 
     @since('2.2')
     def test_multi_in_compact(self):
+        self.skip_from_dse_6(DSE_REFUSES_COMPACT_STORAGE)
         self.__multi_in(True)
 
     def __multi_in(self, compact):
@@ -2578,6 +2594,7 @@ class TestCQL(UpgradeTester):
 
     @since('2.2')
     def test_multi_in_compact_non_composite(self):
+        self.skip_from_dse_6(DSE_REFUSES_COMPACT_STORAGE)
         cursor = self.prepare()
 
         cursor.execute("""
@@ -2719,6 +2736,7 @@ class TestCQL(UpgradeTester):
         Test regression from #5189
         @jira_ticket CASSANDRA-5189
         """
+        self.skip_from_dse_6(DSE_REFUSES_COMPACT_STORAGE)
         cursor = self.prepare()
 
         cursor.execute("""
@@ -2748,6 +2766,7 @@ class TestCQL(UpgradeTester):
         a legacy format read request
         @jira_ticket CASSANDRA-11087
         """
+        self.skip_from_dse_6(DSE_REFUSES_COMPACT_STORAGE)
         cursor = self.prepare()
         cursor.execute("""
             CREATE TABLE t1 (
@@ -3315,6 +3334,7 @@ class TestCQL(UpgradeTester):
             cursor.execute("INSERT INTO test(k, v) VALUES (0, [now()])")
 
     def test_empty_in(self):
+        self.skip_from_dse_6(DSE_REFUSES_COMPACT_STORAGE)
         cursor = self.prepare()
         cursor.execute("CREATE TABLE test (k1 int, k2 int, v int, PRIMARY KEY (k1, k2))")
         # Same test, but for compact
@@ -3382,6 +3402,7 @@ class TestCQL(UpgradeTester):
 
     @pytest.mark.no_vnodes
     def test_select_distinct(self):
+        self.skip_from_dse_6(DSE_REFUSES_COMPACT_STORAGE)
         cursor = self.prepare(ordered=True)
 
         # Test a regular (CQL3) table.
@@ -4351,6 +4372,7 @@ class TestCQL(UpgradeTester):
         Test for CAS with compact storage table, and #6813 in particular
         @jira_ticket CASSANDRA-6813
         """
+        self.skip_from_dse_6(DSE_REFUSES_COMPACT_STORAGE)
         cursor = self.prepare()
 
         cursor.execute("""
@@ -5016,6 +5038,7 @@ class TestCQL(UpgradeTester):
         """
         @jira_ticket CASSANDRA-7052
         """
+        self.skip_from_dse_6(DSE_REFUSES_COMPACT_STORAGE)
         cursor = self.prepare()
 
         cursor.execute("""
