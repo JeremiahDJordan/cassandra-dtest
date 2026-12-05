@@ -1,3 +1,4 @@
+import glob
 import logging
 import operator
 import os
@@ -18,10 +19,11 @@ from cassandra.query import BatchStatement, BatchType, SimpleStatement
 from dtest import Tester
 from tools.assertions import assert_all, assert_one
 from tools.misc import generate_ssl_stores
-from .dse_procedure import (DSE_6_9_STALE_VERSION_HINT_ERROR, DSE_JVM_OPTIONS, dse_snitch_location,
+from .dse_procedure import (DSE_6_9_STALE_VERSION_HINT_ERROR, DSE_JVM_OPTIONS, assert_no_transaction_logs,
+                            dse_snitch_location, prepare_files_for_rollback_to_dse,
                             restart_after_rollback_to_dse_6_9, set_dse_internode_ssl, set_dse_location, set_dse_nodesync,
                             set_jvm_options, stop_dse_nodes_for_upgrade, stop_nodes_for_rollback_to_dse,
-                            wait_for_hints_delivered)
+                            wait_for_hints_delivered, wait_for_hints_files_gone)
 from .upgrade_manifest import (build_downgrade_pairs,
                                CC4, CC5, DSE_6_9, HCD_1, HCD_2, dse_mode_path,
                                get_cluster_class, upgrade_options)
@@ -229,10 +231,11 @@ class TestDowngrade(Tester):
 
         cluster.stop()
 
-    def downgrade_to_version(self, version_meta, partial=False, nodes=None, internode_ssl=False):
+    def downgrade_to_version(self, version_meta, partial=False, nodes=None, internode_ssl=False, killed=False):
         """
         Downgrade nodes. If *partial* is True, only downgrade those nodes
-        specified by *nodes*, otherwise downgrade all nodes.
+        specified by *nodes*, otherwise downgrade all nodes. With *killed*, the nodes were killed and are started on
+        the target version without a drain, as after a crash.
         """
         logger.debug('Downgrading {nodes} to {version}'.format(
             nodes=[n.name for n in nodes] if nodes is not None else 'all nodes',
@@ -244,10 +247,14 @@ class TestDowngrade(Tester):
 
         self.install_nodetool_legacy_parsing()
         to_dse = self.is_dse_mode_path()
-        if to_dse:
-            ignored = self.fixture_dtest_setup.ignore_log_patterns
-            if version_meta.family == DSE_6_9 and DSE_6_9_STALE_VERSION_HINT_ERROR not in ignored:
-                self.fixture_dtest_setup.ignore_log_patterns = (DSE_6_9_STALE_VERSION_HINT_ERROR,)
+        if to_dse and version_meta.family == DSE_6_9 and DSE_6_9_STALE_VERSION_HINT_ERROR not in self.fixture_dtest_setup.ignore_log_patterns:
+            self.fixture_dtest_setup.ignore_log_patterns = (DSE_6_9_STALE_VERSION_HINT_ERROR,)
+        if killed:
+            assert not any(node.is_running() for node in nodes)
+            if to_dse:
+                for node in nodes:
+                    prepare_files_for_rollback_to_dse(node)
+        elif to_dse:
             logger.debug('Shutting down nodes: ' + ', '.join(node.name for node in nodes))
             stop_nodes_for_rollback_to_dse(nodes, wait_other_notice=False)
         else:
@@ -285,21 +292,27 @@ class TestDowngrade(Tester):
             node.start(wait_other_notice=400, wait_for_binary_proto=True,
                        jvm_args=['-Dcassandra.disable_max_protocol_auto_override=true'])
 
-    def upgrade_to_starting_version(self, internode_ssl=False, nodes=None):
+    def upgrade_to_starting_version(self, internode_ssl=False, nodes=None, killed=False):
         """
-        Upgrades the nodes (all by default), a node at a time, to the version the cluster is rolled back from.
+        Upgrades the nodes (all by default), a node at a time, to the version the cluster is rolled back from. With
+        *killed*, the nodes were killed and are started on that version as they are, with no drain and no file moved.
         """
         starting_meta, target_meta = self.test_version_metas
         from_dse = self.is_dse_mode_path()
         self.reinit_cluster_for_family(starting_meta)
         for node in nodes or self.cluster.nodelist():
+            if killed:
+                assert not node.is_running()
             if from_dse:
-                stop_dse_nodes_for_upgrade([node], dse_mode=True, wait_other_notice=False)
+                if killed:
+                    assert_no_transaction_logs(node)
+                else:
+                    stop_dse_nodes_for_upgrade([node], dse_mode=True, wait_other_notice=False)
                 old_conf = node.get_conf_dir()
                 node.__class__ = self.cluster.getNodeClass()
                 if not os.path.exists(node.get_conf_dir()):
                     shutil.copytree(old_conf, node.get_conf_dir())
-            else:
+            elif not killed:
                 node.drain()
                 node.stop(wait_other_notice=False)
             node.set_install_dir(version=starting_meta.version)
@@ -626,6 +639,95 @@ class DseRollbackMixin(object):
             if vectors:
                 assert_one(session, "SELECT k FROM ks.t ORDER BY e ANN OF [1.0, 5.0] LIMIT 1", [5])
             session.cluster.shutdown()
+
+    def test_upgrade_and_rollback_of_killed_node(self):
+        """
+        A DSE node holding unflushed writes and hints for the two other replicas, which are down, is killed and started in
+        the DSE mode, with no drain and its commit log segments and hints files left in place: it has the writes on its
+        own, keeps none of DSE's segments, and delivers DSE's hints. Killed in the same state in the mode and started on
+        DSE again, it has every write on its own, keeps none of the mode's segments, and DSE delivers the mode's hints.
+        Each replica then has every row on its own.
+        """
+        self.prepare()
+        target_meta = self.test_version_metas[1]
+        cluster = self.cluster
+        cluster.populate(3)
+        set_jvm_options(cluster.nodelist(), *DSE_JVM_OPTIONS)
+        [node.start(use_jna=True, wait_for_binary_proto=True) for node in cluster.nodelist()]
+        node1, node2, node3 = cluster.nodelist()
+        self.dse_location = dse_snitch_location(cluster, node1)
+
+        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
+        session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
+        session.execute("CREATE TABLE ks.t (k int, c int, v text, PRIMARY KEY (k, c))")
+        for k in (100, 200):
+            session.execute(SimpleStatement("INSERT INTO ks.t (k, c, v) VALUES ({}, 0, 'deleted')".format(k), consistency_level=ConsistencyLevel.ALL))
+        session.cluster.control_connection.wait_for_schema_agreement()
+        session.cluster.shutdown()
+
+        self._write_and_kill(node1, (node2, node3), range(0, 10), 100, 'CommitLog-680-*', '*-v1.hints')
+        self.upgrade_to_starting_version(nodes=[node1], killed=True)
+        rows = [[k, 'v{}'.format(k)] for k in range(10)] + [[200, 'deleted']]
+        self._assert_killed_node_rows(node1, rows, 'CommitLog-680-*')
+        node2.start(wait_for_binary_proto=True)
+        node3.start(wait_for_binary_proto=True)
+        wait_for_hints_files_gone(node1, '*-v1.hints')
+        node1.stop(wait_other_notice=True)
+        self._assert_alone_rows(node2, node3, rows)
+
+        node1.start(wait_for_binary_proto=True)
+        self._write_and_kill(node1, (), range(10, 20), 200, 'CommitLog-6-*', '*-1.hints')
+        self.downgrade_to_version(target_meta, partial=True, nodes=(node1,), killed=True)
+        rows = [[k, 'v{}'.format(k)] for k in range(20)]
+        self._assert_killed_node_rows(node1, rows, 'CommitLog-6-*')
+        node2.start(wait_for_binary_proto=True)
+        node3.start(wait_for_binary_proto=True)
+        wait_for_hints_files_gone(node1, '*-1.hints')
+        node1.stop(wait_other_notice=True)
+        self._assert_alone_rows(node2, node3, rows)
+
+    def _write_and_kill(self, node, others, keys, deleted, segments, hints):
+        """
+        Writes rows at ONE through `node` once `others` are down, and kills it once its commit log and hints are synced:
+        it leaves commit log segments and hints files named as `segments` and `hints`.
+        """
+        for other in others:
+            other.stop(wait_other_notice=True)
+        session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
+        for k in keys:
+            session.execute(SimpleStatement("INSERT INTO ks.t (k, c, v) VALUES ({}, 0, 'v{}')".format(k, k), consistency_level=ConsistencyLevel.ONE))
+        session.execute(SimpleStatement("DELETE FROM ks.t WHERE k = {}".format(deleted), consistency_level=ConsistencyLevel.ONE))
+        session.cluster.shutdown()
+        # the periodic commit log sync and the hints flush run every 10 seconds
+        time.sleep(15)
+        node.stop(gently=False)
+        for files in (os.path.join('commitlogs', segments), os.path.join('hints', hints)):
+            assert glob.glob(os.path.join(node.get_path(), files)), 'no {} on {} when it was killed'.format(files, node.name)
+
+    def _assert_killed_node_rows(self, node, rows, segments):
+        """
+        The node started after it was killed has the rows on its own, and no commit log segment of the version it ran
+        before.
+        """
+        self._assert_rows_at_one(node, rows)
+        left = glob.glob(os.path.join(node.get_path(), 'commitlogs', segments))
+        assert not left, 'segments left on {} after its start: {}'.format(node.name, left)
+
+    def _assert_alone_rows(self, node2, node3, rows):
+        """
+        With node1 down, node2 and node3 each have the rows on their own.
+        """
+        node3.stop(wait_other_notice=True)
+        self._assert_rows_at_one(node2, rows)
+        node3.start(wait_for_binary_proto=True)
+        node2.stop(wait_other_notice=True)
+        self._assert_rows_at_one(node3, rows)
+        node3.stop(wait_other_notice=True)
+
+    def _assert_rows_at_one(self, node, rows):
+        session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
+        assert_all(session, "SELECT k, v FROM ks.t", rows, cl=ConsistencyLevel.ONE, ignore_order=True)
+        session.cluster.shutdown()
 
     def _assert_replica_rows(self, node, vectors):
         session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
