@@ -13,7 +13,7 @@ import uuid
 from collections import defaultdict
 from multiprocessing import Process, Queue
 
-from cassandra import AuthenticationFailed, ConsistencyLevel, InvalidRequest, Unauthorized, WriteTimeout
+from cassandra import AuthenticationFailed, ConsistencyLevel, InvalidRequest, Unauthorized, WriteFailure, WriteTimeout
 from cassandra.cluster import NoHostAvailable
 from cassandra.query import BatchStatement, BatchType, SimpleStatement
 
@@ -761,6 +761,60 @@ class DseRollbackMixin(object):
         wait_for_hints_files_gone(node1, '*-1.hints')
         node1.stop(wait_other_notice=True)
         self._assert_alone_rows(node2, node3, rows)
+
+    def test_two_key_view_writes_of_killed_nodes(self):
+        """
+        An update of a base row without one of the two regular base columns in the key of a view of DSE's format, which
+        DSE fails after writing it to its commit log: a DSE node killed with it in its commit log, started in the DSE
+        mode, applies it. A node killed in the DSE mode after it applied such an update, started in the mode again and
+        drained, keeps it on DSE.
+        """
+        self.prepare()
+        target_meta = self.test_version_metas[1]
+        cluster = self.cluster
+        cluster.populate(1)
+        node1 = cluster.nodelist()[0]
+        set_jvm_options([node1], *DSE_JVM_OPTIONS)
+        node1.start(use_jna=True, wait_for_binary_proto=True)
+        self.dse_location = dse_snitch_location(cluster, node1)
+
+        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
+        session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}")
+        session.execute("CREATE TABLE ks.t (k int, c int, v int, a int, b int, PRIMARY KEY (k, c))")
+        session.execute("CREATE MATERIALIZED VIEW ks.t_two AS SELECT k, c, v, a FROM ks.t "
+                        "WHERE k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL AND a IS NOT NULL PRIMARY KEY (k, c, v, a)")
+        session.execute("INSERT INTO ks.t (k, c, v, a, b) VALUES (0, 0, 1, 1, 1)")
+        session.execute("INSERT INTO ks.t (k, c, v, b) VALUES (1, 0, 1, 1)")
+        with pytest.raises(WriteFailure):
+            session.execute("UPDATE ks.t SET v = 2 WHERE k = 1 AND c = 0")
+        session.cluster.shutdown()
+        self._kill_after_commit_log_sync(node1)
+
+        self.upgrade_to_starting_version(nodes=[node1], killed=True)
+        self._assert_two_key_rows(node1, [[0, 0, 1, 1], [1, 0, 2, None]])
+        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
+        session.execute("INSERT INTO ks.t (k, c, v, b) VALUES (2, 0, 1, 1)")
+        session.execute("UPDATE ks.t SET v = 2 WHERE k = 2 AND c = 0")
+        session.cluster.shutdown()
+        self._kill_after_commit_log_sync(node1)
+
+        node1.start(wait_for_binary_proto=True)
+        self.downgrade_to_version(target_meta, partial=True, nodes=(node1,))
+        self._assert_two_key_rows(node1, [[0, 0, 1, 1], [1, 0, 2, None], [2, 0, 2, None]])
+        self.fixture_dtest_setup.ignore_log_patterns = tuple(self.fixture_dtest_setup.ignore_log_patterns) + (
+            r'Unknown exception caught while attempting to update MaterializedView',
+            r'Unexpected error during execution of request WRITES\.WRITE')
+
+    def _kill_after_commit_log_sync(self, node):
+        # the periodic commit log sync runs every 10 seconds
+        time.sleep(15)
+        node.stop(gently=False)
+
+    def _assert_two_key_rows(self, node, rows):
+        session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
+        assert_all(session, "SELECT k, c, v, a FROM ks.t", rows, ignore_order=True)
+        assert_all(session, "SELECT k, c, v, a FROM ks.t_two", [row for row in rows if row[3] is not None], ignore_order=True)
+        session.cluster.shutdown()
 
     def _write_and_kill(self, node, others, keys, deleted, segments, hints):
         """
