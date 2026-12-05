@@ -1,11 +1,12 @@
 #
-# Skip the finalization of a view build task.
+# Skip the finalization of a view build task that hasn't been stopped. A task stopped by drain still throws from
+# finish, which stops the other tasks of its build.
 #
 RULE skip the finalization of a view build task
 CLASS org.apache.cassandra.db.view.ViewBuilderTask
 METHOD finish
 AT ENTRY
-IF TRUE
+IF !$0.isStopped
 DO
    return
 ENDRULE
