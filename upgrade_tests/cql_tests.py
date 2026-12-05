@@ -3741,6 +3741,69 @@ class TestCQL(UpgradeTester):
                         continue
                     assert not [event for event in events if 'mismatch' in event.lower()], (keyspace, table, events)
 
+    def test_partitions_without_rows_digest(self):
+        """
+        Partitions without rows read at ALL through either node with no digest mismatch, from memtables and sstables, also
+        through a node that isn't a replica: never written, with a purged partition deletion, range deletion or row, and
+        with a partition deletion; and a partition with a static row only.
+        """
+        if self.RF == 1:
+            pytest.skip('a read at ALL compares digests only with several replicas')
+        if not self.is_dse_mode_path():
+            pytest.skip('the DSE modes digest partitions as DSE does')
+        cursor = self.prepare()
+        cursor.execute("CREATE KEYSPACE ks2 WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 2}")
+        for keyspace in ('ks', 'ks2'):
+            cursor.execute("CREATE TABLE {}.t (k int, c int, s int static, v int, PRIMARY KEY (k, c))".format(keyspace))
+            cursor.execute("CREATE TABLE {}.purged (k int, c int, s int static, v int, PRIMARY KEY (k, c)) WITH gc_grace_seconds = 0".format(keyspace))
+        # (writes, query, rows)
+        cases = [([], "SELECT * FROM {ks}.t WHERE k = {k}", []),
+                 ([], "SELECT * FROM {ks}.t WHERE k IN ({k}, {k2})", []),
+                 (["DELETE FROM {ks}.purged WHERE k = {k}"], "SELECT * FROM {ks}.purged WHERE k = {k}", []),
+                 (["DELETE FROM {ks}.purged WHERE k = {k} AND c > 0"], "SELECT * FROM {ks}.purged WHERE k = {k}", []),
+                 (["INSERT INTO {ks}.purged (k, c, v) VALUES ({k}, 1, 1)", "DELETE FROM {ks}.purged WHERE k = {k} AND c = 1"],
+                  "SELECT COUNT(*) FROM {ks}.purged WHERE k = {k}", [[0]]),
+                 (["DELETE FROM {ks}.t WHERE k = {k}"], "SELECT * FROM {ks}.t WHERE k = {k}", []),
+                 (["INSERT INTO {ks}.t (k, s) VALUES ({k}, 1)"], "SELECT s, v FROM {ks}.t WHERE k = {k}", [[1, None]])]
+        counter = itertools.count()
+        nodes = self.cluster.nodelist()
+
+        def next_key(session, keyspace, coordinator):
+            # in ks2, a key whose replicas don't include the coordinator
+            while True:
+                k = next(counter)
+                replicas = [h.address for h in session.cluster.metadata.get_replicas(keyspace, struct.pack('>i', k))]
+                if keyspace == 'ks' or coordinator.address() not in replicas:
+                    return k
+
+        def check(session, coordinator):
+            mismatches = []
+            for flushed in (False, True):
+                reads = []
+                for keyspace in ('ks', 'ks2'):
+                    for writes, query, rows in cases:
+                        k, k2 = next_key(session, keyspace, coordinator), next_key(session, keyspace, coordinator)
+                        for write in writes:
+                            session.execute(SimpleStatement(write.format(ks=keyspace, k=k), consistency_level=ConsistencyLevel.ALL))
+                        reads.append((query.format(ks=keyspace, k=k, k2=k2), rows))
+                if flushed:
+                    self.cluster.flush()
+                # tombstones of gc_grace_seconds = 0 become purgeable
+                time.sleep(2)
+                for query, rows in reads:
+                    result = session.execute(SimpleStatement(query, consistency_level=ConsistencyLevel.ALL), trace=True)
+                    assert rows_to_list(result) == rows, query
+                    if any('mismatch' in event.description.lower() for event in result.get_query_trace(max_wait_sec=120).events):
+                        mismatches.append('{} through {}{}'.format(query, coordinator.name, ' (flushed)' if flushed else ''))
+            return mismatches
+
+        cursor.cluster.shutdown()
+        cursor = self.patient_exclusive_cql_connection(nodes[0], protocol_version=self.protocol_version)
+        mismatches = check(cursor, nodes[0])
+        for is_upgraded, cursor in self.do_upgrade(cursor):
+            mismatches.extend(check(cursor, nodes[0] if is_upgraded else nodes[1]))
+        assert not mismatches, 'digest mismatches: {}'.format(mismatches)
+
     def test_intersection_logic_returns_empty_result(self):
         """
         Test for bug in the column slice intersection logic where select with "in" clause wrongly returns empty result
