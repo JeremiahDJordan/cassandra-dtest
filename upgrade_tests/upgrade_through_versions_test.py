@@ -16,7 +16,7 @@ from collections import defaultdict, namedtuple
 from multiprocessing import Process, Queue
 from queue import Empty, Full
 
-from cassandra import ConsistencyLevel, WriteTimeout, DriverException, OperationTimedOut
+from cassandra import ConsistencyLevel, WriteTimeout, DriverException, OperationTimedOut, Unavailable
 from cassandra.query import SimpleStatement
 
 from dtest import Tester, needs_cms_initialize
@@ -68,24 +68,40 @@ def data_writer(tester, to_verify_queue, verification_done_queue, rewrite_probab
     signal.signal(signal.SIGTERM, handle_sigterm)
 
     timeout_retries = 0
+    retried = None  # the write to retry after a timeout or unavailable error
     while running:
         try:
-            key = None
+            if retried:
+                key, val = retried
+            else:
+                key = None
 
-            if (rewrite_probability > 0) and (random.randint(0, 100) <= rewrite_probability):
-                try:
-                    key = verification_done_queue.get_nowait()
-                except Empty:
-                    # we wanted a re-write but the re-writable queue was empty. oh well.
-                    pass
+                if (rewrite_probability > 0) and (random.randint(0, 100) <= rewrite_probability):
+                    try:
+                        key = verification_done_queue.get_nowait()
+                    except Empty:
+                        # we wanted a re-write but the re-writable queue was empty. oh well.
+                        pass
 
-            key = key or uuid.uuid4()
+                key = key or uuid.uuid4()
 
-            val = uuid.uuid4()
+                val = uuid.uuid4()
+                retried = (key, val)
 
             session.execute(prepared, (val, key))
+            retried = None
+            timeout_retries = 0
 
             to_verify_queue.put((key, val,))
+        except (OperationTimedOut, Unavailable):
+            # a node that just started can take requests before it has marked its peers up
+            if timeout_retries > 2:
+                logger.error("Error in data writer process!", exc_info=True)
+                shutdown_gently()
+                raise
+            timeout_retries += 1
+            time.sleep(1)
+            continue
         except DriverException as dex:
             if "ID mismatch while trying to reprepare" in str(dex):
                 time.sleep(1)  # Pstmnt id mismatch, retry. See CASSANDRA-15252/17140
@@ -94,13 +110,6 @@ def data_writer(tester, to_verify_queue, verification_done_queue, rewrite_probab
                 logger.error("Error in data writer process!", exc_info=True)
                 shutdown_gently()
                 raise
-        except OperationTimedOut:
-            if timeout_retries > 2:
-                shutdown_gently()
-                raise
-            timeout_retries += 1
-            time.sleep(1)
-            continue
         except Exception as ex:
             logger.error("Error in data writer process!", exc_info=True)
             shutdown_gently()
@@ -140,16 +149,29 @@ def data_checker(tester, to_verify_queue, verification_done_queue):
     signal.signal(signal.SIGTERM, handle_sigterm)
 
     timeout_retries = 0
+    retried = None  # the row to read again after a timeout or unavailable error
     while running:
         try:
             # here we could block, but if the writer process terminates early with an empty queue
             # we would end up blocking indefinitely
-            (key, expected_val) = to_verify_queue.get_nowait()
+            (key, expected_val) = retried or to_verify_queue.get_nowait()
+            retried = (key, expected_val)
 
             actual_val = session.execute(prepared, (key,), timeout=30)[0][0]
+            retried = None
+            timeout_retries = 0
         except Empty:
             time.sleep(1)  # let's not eat CPU if the queue is empty
             logger.info("to_verify_queue is empty: %d" % to_verify_queue.qsize())
+            continue
+        except (OperationTimedOut, Unavailable):
+            # a node that just started can take requests before it has marked its peers up
+            if timeout_retries > 2:
+                logger.error("Error in data checker process!", exc_info=True)
+                shutdown_gently()
+                raise
+            timeout_retries += 1
+            time.sleep(1)
             continue
         except DriverException as dex:
             if "ID mismatch while trying to reprepare" in str(dex):
@@ -159,13 +181,6 @@ def data_checker(tester, to_verify_queue, verification_done_queue):
                 logger.error("Error in data checker process!", exc_info=True)
                 shutdown_gently()
                 raise
-        except OperationTimedOut:
-            if timeout_retries > 2:
-                shutdown_gently()
-                raise
-            timeout_retries += 1
-            time.sleep(1)
-            continue
         except Exception as ex:
             logger.error("Error in data checker process!", exc_info=True)
             shutdown_gently()
