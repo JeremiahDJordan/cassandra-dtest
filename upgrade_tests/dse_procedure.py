@@ -1,4 +1,5 @@
 import glob
+import json
 import logging
 import os
 import re
@@ -76,10 +77,10 @@ def stop_dse_nodes_for_upgrade(nodes, **stop_args):
 
 def assert_no_transaction_logs(node):
     """
-    Checks that a stopped node left no transaction log in its data directories, as the procedure does before the node
-    starts on another release.
+    Checks that a stopped node left no transaction log in its data directories or in the tier directories the tests put
+    in the node's directory, as the procedure does before the node starts on another release.
     """
-    txn_logs = _node_files(node, 'data*/**/*_txn_*.log')
+    txn_logs = _node_files(node, 'data*/**/*_txn_*.log', 'tier*/**/*_txn_*.log')
     assert not txn_logs, 'transaction logs left on {}: {}'.format(node.name, txn_logs)
 
 
@@ -192,21 +193,56 @@ def stop_nodes_for_rollback_to_dse(nodes, **stop_args):
     DSE doesn't read deleted (compaction controller configurations and saved caches). The commit log segments and hints
     files stay, as DSE replays and delivers them.
     """
+    tiered_tables = tiered_table_directories(nodes[0])
     for node in nodes:
         node.nodetool('disablebinary')
     for node in nodes:
         wait_for_hints_delivered(node)
     for node in nodes:
         _drain_and_stop(node, stop_args)
-        prepare_files_for_rollback_to_dse(node)
+        prepare_files_for_rollback_to_dse(node, tiered_tables)
 
 
-def prepare_files_for_rollback_to_dse(node):
+def tiered_table_directories(node):
     """
-    Checks that a stopped node in a DSE compatibility mode left no transaction log, and deletes the files DSE doesn't
-    read, as the rollback does after a drain or a crash.
+    The directories, as <keyspace>/<table>-<id>, of the tables on TieredCompactionStrategy in the schema of a node that
+    takes CQL requests.
+    """
+    # the default superuser, where dse.yaml enables authentication
+    options = ['-u', 'cassandra', '-p', 'cassandra'] if node.cluster._dse_config_options.get('authentication_options', {}).get('enabled') else None
+    out, _, _ = node.run_cqlsh(cmds='PAGING OFF; SELECT JSON keyspace_name, table_name, id, compaction FROM system_schema.tables;',
+                               cqlsh_options=options)
+    tables = []
+    for line in out.splitlines():
+        line = line.strip()
+        if line.startswith('{'):
+            table = json.loads(line)
+            if table['compaction'].get('class', '').split('.')[-1] == 'TieredCompactionStrategy':
+                tables.append(os.path.join(table['keyspace_name'], '{}-{}'.format(table['table_name'], table['id'].replace('-', ''))))
+    return tables
+
+
+def assert_no_tiered_sstables_in_data_directories(node, tiered_tables):
+    """
+    Checks that a stopped node has no sstable in its data directories of the given tables, those on
+    TieredCompactionStrategy, as the rollback does. Without them, as when no node was up to give the schema, the tables
+    are those with a directory in the tier directories the tests put in the node's directory, which misses a table on
+    the strategy without one on this node.
+    """
+    if tiered_tables is None:
+        tiered_tables = [os.path.join(*d.split(os.sep)[-2:]) for d in glob.glob(os.path.join(node.get_path(), 'tier*', '*', '*'))]
+    data = _node_files(node, *[os.path.join('data*', table, '*-Data.db') for table in tiered_tables])
+    assert not data, 'sstables of tables on TieredCompactionStrategy left in the data directories of {}: {}'.format(node.name, data)
+
+
+def prepare_files_for_rollback_to_dse(node, tiered_tables):
+    """
+    Checks that a stopped node in a DSE compatibility mode left no transaction log and no sstable of the given tables on
+    TieredCompactionStrategy in its data directories, and deletes the files DSE doesn't read, as the rollback does after
+    a drain or a crash.
     """
     assert_no_transaction_logs(node)
+    assert_no_tiered_sstables_in_data_directories(node, tiered_tables)
     for f in _node_files(node, 'metadata/*-controller-config.JSON', 'saved_caches/*'):
         os.remove(f)
 
