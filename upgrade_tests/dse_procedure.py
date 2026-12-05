@@ -5,6 +5,7 @@ import re
 import shutil
 import time
 import yaml
+import zipfile
 
 from ccmlib import common
 from ccmlib.dse.dse_cluster import DseCluster
@@ -17,6 +18,9 @@ GOSSIPING_PROPERTY_FILE_SNITCH = 'org.apache.cassandra.locator.GossipingProperty
 # DSE counts an upgraded node as the DSE release it ran and sends it the SAI multi-range reads it sends only to DSE
 # nodes, unless the procedure turns them off
 DSE_JVM_OPTIONS = ('-Ddse.disable_endpoint_group_range_reads=true',)
+# a handshake line of DSE's debug.log: its time, the peer's address and the messaging version
+HANDSHAKE = re.compile(r'(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),\d+ .*Starting handshake with peer \([^,]*,/([0-9.]+)[^)]*\)'
+                       r'.*handshake version: ([^,\s]+)')
 
 
 def _wait_for_hints_delivered(node, command, none_left, timeout=300):
@@ -85,6 +89,55 @@ def repair_after_upgrade(cluster, timeout=120):
         time.sleep(1)
     for node in nodes:
         node.nodetool('repair -full -pr')
+
+
+def restart_after_rollback_to_dse_6_9(cluster, rolled_back):
+    """
+    Restarts the nodes one at a time once every node runs DSE 6.9 again, those that stayed on DSE first and those that
+    went back last, without DSE's JVM options, as the rollback to DSE 6.9 does: until then DSE 6.9 keeps a non-DSE
+    messaging version for a node that went back. Then checks that each node's last handshake with every other node is
+    in DSE's version and that repair passes.
+    """
+    nodes = cluster.nodelist()
+    since = time.time()
+    set_jvm_options(nodes)
+    for node in [node for node in nodes if node not in rolled_back] + [node for node in nodes if node in rolled_back]:
+        node.stop(wait_other_notice=True)
+        node.start(wait_other_notice=True, wait_for_binary_proto=True)
+    for node in nodes:
+        _wait_for_dse_handshakes(node, [peer for peer in nodes if peer is not node], since)
+    for node in nodes:
+        node.nodetool('repair -pr')
+
+
+def _handshake_versions(node, since):
+    """
+    The messaging version of the node's last handshake with each peer address logged since `since`, in the debug.log
+    files DSE rotated since then too.
+    """
+    log = os.path.join(node.log_directory(), 'debug.log')
+    rotated = [f for f in glob.glob(log + '.*.zip') if os.path.getmtime(f) >= since]
+    texts = []
+    for rotated_log in sorted(rotated, key=lambda f: int(f.split('.')[-2]), reverse=True):
+        with zipfile.ZipFile(rotated_log) as z:
+            texts.extend(z.read(name).decode(errors='replace') for name in z.namelist())
+    with open(log, errors='replace') as f:
+        texts.append(f.read())
+    start = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(since))
+    return {address: version for text in texts for date, address, version in HANDSHAKE.findall(text) if date >= start}
+
+
+def _wait_for_dse_handshakes(node, peers, since, timeout=60):
+    deadline = time.time() + timeout
+    while True:
+        versions = _handshake_versions(node, since)
+        others = {peer.name: versions.get(peer.address()) for peer in peers
+                  if not versions.get(peer.address(), '').startswith('dse(')}
+        if not others:
+            return
+        if time.time() > deadline:
+            raise AssertionError('{} last handshook with {} in another version than DSE\'s after {} s'.format(node.name, others, timeout))
+        time.sleep(1)
 
 
 def stop_nodes_for_rollback_to_dse(nodes, **stop_args):
