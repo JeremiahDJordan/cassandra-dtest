@@ -18,7 +18,7 @@ from cassandra.query import BatchStatement, BatchType, SimpleStatement
 from ccmlib.node import NodeError
 
 from dtest import Tester
-from tools.assertions import assert_all, assert_not_running, assert_one
+from tools.assertions import assert_all, assert_invalid, assert_none, assert_not_running, assert_one
 from tools.misc import generate_ssl_stores
 from .dse_procedure import (DSE_6_9_STALE_VERSION_HINT_ERROR, DSE_JVM_OPTIONS, assert_no_transaction_logs,
                             dse_snitch_location, mark_from_dse, prepare_files_for_rollback_to_dse,
@@ -233,11 +233,11 @@ class TestDowngrade(Tester):
 
         cluster.stop()
 
-    def downgrade_to_version(self, version_meta, partial=False, nodes=None, internode_ssl=False, killed=False):
+    def downgrade_to_version(self, version_meta, partial=False, nodes=None, internode_ssl=False, killed=False, start_args=None):
         """
         Downgrade nodes. If *partial* is True, only downgrade those nodes
         specified by *nodes*, otherwise downgrade all nodes. With *killed*, the nodes were killed and are started on
-        the target version without a drain, as after a crash.
+        the target version without a drain, as after a crash. *start_args* are added to each node's start.
         """
         logger.debug('Downgrading {nodes} to {version}'.format(
             nodes=[n.name for n in nodes] if nodes is not None else 'all nodes',
@@ -292,7 +292,7 @@ class TestDowngrade(Tester):
             logger.debug('Starting %s on new version (%s)' % (node.name, version_meta.version))
             node.set_log_level("INFO")
             node.start(wait_other_notice=400, wait_for_binary_proto=True,
-                       jvm_args=['-Dcassandra.disable_max_protocol_auto_override=true'])
+                       jvm_args=['-Dcassandra.disable_max_protocol_auto_override=true'], **(start_args or {}))
 
     def upgrade_to_starting_version(self, internode_ssl=False, nodes=None, killed=False, start=True):
         """
@@ -737,6 +737,136 @@ class DseRollbackMixin(object):
         node2.stop(wait_other_notice=True)
         node3.stop(wait_other_notice=True)
         self._assert_rows_at_one(node1, [[k, k] for k in range(10)])
+
+    def test_upgrade_and_rollback_with_dse_compaction_strategies_and_stand_ins(self):
+        """
+        A node with tables on DateTieredCompactionStrategy and MemoryOnlyStrategy, a SASI index, a ConfigOnlyIndex and
+        DSE Search's SolrAugmentationTrigger starts in the DSE mode, takes writes to each table and compacts them,
+        and refuses a query that needs the SASI index. Back on DSE, the node has every table's rows on its own.
+        """
+        self.prepare()
+        target_meta = self.test_version_metas[1]
+        cluster = self.cluster
+        cluster.populate(3)
+        set_jvm_options(cluster.nodelist(), *DSE_JVM_OPTIONS)
+        [node.start(use_jna=True, wait_for_binary_proto=True) for node in cluster.nodelist()]
+        node1, node2, node3 = cluster.nodelist()
+        self.dse_location = dse_snitch_location(cluster, node1)
+        tables = ('dtcs', 'mos', 'sasi', 'config', 'trig')
+        # DSE 6.9 keeps a SASI index without maintaining it
+        self.fixture_dtest_setup.ignore_log_patterns = ('SASI index ks.sasi_v is not supported anymore',)
+
+        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
+        session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
+        session.execute("CREATE TABLE ks.dtcs (k int PRIMARY KEY, v int) WITH compaction = "
+                        "{'class': 'DateTieredCompactionStrategy', 'max_window_size_seconds': '3600', 'min_threshold': '2'}")
+        session.execute("CREATE TABLE ks.mos (k int PRIMARY KEY, v int) WITH compaction = {'class': 'MemoryOnlyStrategy', 'mos_min_threshold': '2'} "
+                        "AND caching = {'keys': 'NONE', 'rows_per_partition': 'NONE'}")
+        for table in tables[2:]:
+            session.execute("CREATE TABLE ks.{} (k int PRIMARY KEY, v int)".format(table))
+        session.execute("CREATE CUSTOM INDEX sasi_v ON ks.sasi (v) USING 'org.apache.cassandra.index.sasi.SASIIndex'")
+        session.execute("CREATE CUSTOM INDEX config_v ON ks.config (v) USING 'com.datastax.bdp.util.ConfigOnlyIndex'")
+        session.execute("CREATE TRIGGER trig_solr ON ks.trig USING 'com.datastax.bdp.search.solr.triggers.SolrAugmentationTrigger'")
+        self._write_tables(session, tables, range(10))
+        session.cluster.control_connection.wait_for_schema_agreement()
+        session.cluster.shutdown()
+
+        self.upgrade_to_starting_version(nodes=[node1])
+        node1.nodetool('disableautocompaction ks dtcs mos')
+        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
+        for keys in (range(10, 15), range(15, 20)):
+            self._write_tables(session, tables, keys)
+            node1.flush()
+        before = {}
+        for table in ('dtcs', 'mos'):
+            directories = [os.path.dirname(f) for f in node1.get_sstables('ks', table)]
+            assert len(directories) > len(set(directories)), '{}: {}'.format(table, node1.get_sstables('ks', table))
+            before[table] = len(directories)
+        node1.compact()
+        for table in ('dtcs', 'mos'):
+            # one sstable per data directory, once the compacted ones are deleted
+            deadline = time.time() + 60
+            while True:
+                sstables = node1.get_sstables('ks', table)
+                directories = [os.path.dirname(f) for f in sstables]
+                if (sstables and len(sstables) < before[table] and len(directories) == len(set(directories))) or time.time() > deadline:
+                    break
+                time.sleep(1)
+            assert sstables and len(sstables) < before[table] and len(directories) == len(set(directories)), '{}: {} before, {}'.format(table, before[table], sstables)
+        assert_invalid(session, "SELECT k FROM ks.sasi WHERE v = 5", "SASI index ks.sasi_v")
+        session.cluster.shutdown()
+
+        self.downgrade_to_version(target_meta, partial=True, nodes=(node1,))
+        node2.stop(wait_other_notice=True)
+        node3.stop(wait_other_notice=True)
+        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
+        for table in tables:
+            assert_all(session, "SELECT k, v FROM ks.{}".format(table), [[k, k] for k in range(20)], cl=ConsistencyLevel.ONE, ignore_order=True)
+        session.cluster.shutdown()
+
+    @pytest.mark.timeout(3600)
+    def test_upgrade_and_rollback_with_search_index(self):
+        """
+        A node with a DSE Search index starts in the DSE mode, refuses a Search query, and takes inserts, updates,
+        deletes and writes with a TTL without maintaining the index. Back on DSE, once its index is rebuilt with
+        deleteAll, Search queries through the node alone return the rows, and none the mode overwrote, deleted or let
+        expire.
+        """
+        self.prepare()
+        target_meta = self.test_version_metas[1]
+        # DSE 6.8 runs Search only on Java 8
+        start_args = {} if target_meta.family == DSE_6_9 else {'jvm_version': 8}
+        cluster = self.cluster
+        cluster.populate(3)
+        set_jvm_options(cluster.nodelist(), *DSE_JVM_OPTIONS)
+        for node in cluster.nodelist():
+            node.set_workloads(['solr'])
+        [node.start(use_jna=True, wait_for_binary_proto=True, **start_args) for node in cluster.nodelist()]
+        node1, node2, node3 = cluster.nodelist()
+        self.dse_location = dse_snitch_location(cluster, node1)
+
+        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
+        session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
+        session.execute("CREATE TABLE ks.t (k int PRIMARY KEY, v text)")
+        session.execute("CREATE SEARCH INDEX ON ks.t", timeout=300)
+        for k in range(10):
+            session.execute(SimpleStatement("INSERT INTO ks.t (k, v) VALUES ({}, 'a{}')".format(k, k), consistency_level=ConsistencyLevel.ALL))
+        session.cluster.control_connection.wait_for_schema_agreement()
+        session.cluster.shutdown()
+
+        self.upgrade_to_starting_version(nodes=[node1])
+        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
+        assert_invalid(session, "SELECT k FROM ks.t WHERE solr_query = 'v:a1'", "DSE Search index ks.ks_t_solr_query_index")
+        statements = ["UPDATE ks.t SET v = 'b{0}' WHERE k = {0}".format(k) for k in range(3)] + \
+                     ["DELETE FROM ks.t WHERE k = {}".format(k) for k in (3, 4)] + \
+                     ["INSERT INTO ks.t (k, v) VALUES ({0}, 'c{0}')".format(k) for k in range(10, 13)] + \
+                     ["INSERT INTO ks.t (k, v) VALUES ({0}, 'd{0}') USING TTL 20".format(k) for k in (5, 13)]
+        for statement in statements:
+            session.execute(SimpleStatement(statement, consistency_level=ConsistencyLevel.ALL))
+        session.cluster.shutdown()
+        time.sleep(25)
+        rows = [[k, 'b{}'.format(k)] for k in range(3)] + [[k, 'a{}'.format(k)] for k in range(6, 10)] + \
+               [[k, 'c{}'.format(k)] for k in range(10, 13)]
+
+        self.downgrade_to_version(target_meta, partial=True, nodes=(node1,), start_args=start_args)
+        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
+        session.execute("REBUILD SEARCH INDEX ON ks.t WITH OPTIONS { deleteAll : true }", timeout=600)
+        session.execute("COMMIT SEARCH INDEX ON ks.t", timeout=300)
+        session.cluster.shutdown()
+        for node in (node2, node3):
+            node.drain()
+            node.stop(gently=False, wait_other_notice=False)
+        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
+        assert_all(session, "SELECT k, v FROM ks.t WHERE solr_query = '*:*'", rows, cl=ConsistencyLevel.ONE, ignore_order=True)
+        for value in ('a0', 'a3', 'a5', 'd5', 'd13'):
+            assert_none(session, "SELECT k FROM ks.t WHERE solr_query = 'v:{}'".format(value), cl=ConsistencyLevel.ONE)
+        assert_one(session, "SELECT k FROM ks.t WHERE solr_query = 'v:c11'", [11], cl=ConsistencyLevel.ONE)
+        session.cluster.shutdown()
+
+    def _write_tables(self, session, tables, keys):
+        for table in tables:
+            for k in keys:
+                session.execute(SimpleStatement("INSERT INTO ks.{} (k, v) VALUES ({}, {})".format(table, k, k), consistency_level=ConsistencyLevel.ALL))
 
     def _write_and_kill(self, node, others, keys, deleted, segments, hints):
         """
