@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 from cassandra import ConsistencyLevel, InvalidRequest
 from cassandra.concurrent import execute_concurrent_with_args
 from cassandra.protocol import ProtocolException, SyntaxException
-from cassandra.query import SimpleStatement
+from cassandra.query import BoundStatement, SimpleStatement
 from cassandra.util import sortedset
 
 from dtest import MAJOR_VERSION_4
@@ -29,7 +29,7 @@ from tools.assertions import (assert_all, assert_invalid, assert_length_equal,
 from tools.data import rows_to_list
 from tools.misc import add_skip
 from .upgrade_base import UpgradeTester
-from .upgrade_manifest import build_upgrade_pairs, CASSANDRA_4_0, CASSANDRA_4_1, CC4, RUN_STATIC_UPGRADE_MATRIX
+from .upgrade_manifest import build_upgrade_pairs, CASSANDRA_4_0, CASSANDRA_4_1, CC4, DSE_FAMILIES, RUN_STATIC_UPGRADE_MATRIX
 
 
 since = pytest.mark.since
@@ -3688,6 +3688,58 @@ class TestCQL(UpgradeTester):
 
             # TODO: check result once we have an easy way to do it. For now we just check it doesn't crash
             cursor.execute("SELECT * FROM test")
+
+    def test_frozen_udt_written_before_alter_type_add(self):
+        """
+        A frozen UDT value with fewer fields than its type reads at ALL through either node with no digest mismatch:
+        written before ALTER TYPE ... ADD, rewritten by upgradesstables after it, and written after it, also through the
+        upgraded node when it isn't a replica.
+        """
+        if self.RF == 1:
+            pytest.skip('a read at ALL compares digests only with several replicas')
+        cursor = self.prepare()
+        node1 = self.cluster.nodelist()[0]
+        cursor.execute("CREATE KEYSPACE ks2 WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 2}")
+        tables = ('test', 'rewritten', 'written_after')
+        for keyspace in ('ks', 'ks2'):
+            cursor.execute("CREATE TYPE {}.pair (a int, b int)".format(keyspace))
+            for table in tables:
+                cursor.execute("CREATE TABLE {}.{} (k int PRIMARY KEY, v frozen<pair>)".format(keyspace, table))
+        # a key of ks2 whose replicas are node2 and node3
+        remote_key = next(k for k in range(1000)
+                          if '127.0.0.1' not in node1.nodetool('getendpoints ks2 test {}'.format(k))[0])
+        reads = [('ks', 0), ('ks2', remote_key)]
+        two_fields = struct.pack('>i', 4) + struct.pack('>i', 1) + struct.pack('>i', 4) + struct.pack('>i', 2)
+        for keyspace, key in reads:
+            for table in ('test', 'rewritten'):
+                cursor.execute(SimpleStatement("INSERT INTO {}.{} (k, v) VALUES ({}, {{a: 1, b: 2}})".format(keyspace, table, key), consistency_level=ConsistencyLevel.ALL))
+            self.cluster.flush()
+            cursor.execute("ALTER TYPE {}.pair ADD c int".format(keyspace))
+            # a value with a and b only, as a client that doesn't know c writes it
+            bound = BoundStatement(cursor.prepare("INSERT INTO {}.written_after (k, v) VALUES (?, ?)".format(keyspace)), consistency_level=ConsistencyLevel.ALL)
+            bound.values = [struct.pack('>i', key), two_fields]
+            cursor.execute(bound)
+            for node in self.cluster.nodelist():
+                node.nodetool('upgradesstables -a {} rewritten'.format(keyspace))
+
+        # DSE digests a value it rewrote, or one written with fewer fields after the ALTER, with the type that has c;
+        # converged core 5.0 does too in the DSE modes, 4.0 doesn't
+        checked = ('test',) if self.UPGRADE_PATH.starting_meta.family in DSE_FAMILIES and not self.is_dse_mode_path() else tables
+        for is_upgraded, cursor in self.do_upgrade(cursor):
+            logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
+            for keyspace, key in reads:
+                for table in checked:
+                    result = cursor.execute(SimpleStatement("SELECT k, v.a, v.b, v.c FROM {}.{} WHERE k = {}".format(keyspace, table, key), consistency_level=ConsistencyLevel.ALL),
+                                            trace=True)
+                    assert rows_to_list(result) == [[key, 1, 2, None]]
+                    trace = result.get_query_trace(max_wait_sec=120)
+                    events = [event.description for event in trace.events]
+                    # DSE digests data from another replica with the type that has c, so it mismatches a value written
+                    # before the ALTER when it reads that value's data from another node, as it does without upgraded nodes
+                    remote_data = [event for event in events if event.startswith('Reading data from') and str(trace.coordinator) not in event]
+                    if not is_upgraded and table == 'test' and remote_data:
+                        continue
+                    assert not [event for event in events if 'mismatch' in event.lower()], (keyspace, table, events)
 
     def test_intersection_logic_returns_empty_result(self):
         """
