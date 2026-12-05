@@ -17,6 +17,11 @@ DSE_CC4_FIRST_HANDSHAKE_ERROR = r'Peer /?[0-9.]+(:\d+)? has a version \(102\) th
 # DSE counts an upgraded node as the DSE release it ran and sends it the SAI multi-range reads it sends only to DSE
 # nodes, unless the procedure turns them off
 DSE_JVM_OPTIONS = ('-Ddse.disable_endpoint_group_range_reads=true',)
+# until a DSE 6.9 node restarts after a rollback, delivering the hints it holds for a node that went back, or that
+# restarted before it, fails in its non-DSE messaging version for that node; the node delivers them after its restart.
+# The log check matches the repr of the error, with the stack trace's line breaks escaped
+DSE_6_9_STALE_VERSION_HINT_ERROR = (r'IllegalArgumentException: serializedSize\(\) called with non-matching version OSS_\d+'
+                                    r'(?:\s|\\[nt])+at org\.apache\.cassandra\.hints\.HintMessage\$Encoded\.serializedSize')
 # a handshake line of DSE's debug.log: its time, the peer's address and the messaging version
 HANDSHAKE = re.compile(r'(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),\d+ .*Starting handshake with peer \([^,]*,/([0-9.]+)[^)]*\)'
                        r'.*handshake version: ([^,\s]+)')

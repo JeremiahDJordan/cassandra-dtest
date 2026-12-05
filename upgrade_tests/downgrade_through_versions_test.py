@@ -18,9 +18,10 @@ from cassandra.query import BatchStatement, BatchType, SimpleStatement
 from dtest import Tester
 from tools.assertions import assert_all, assert_one
 from tools.misc import generate_ssl_stores
-from .dse_procedure import (DSE_JVM_OPTIONS, dse_snitch_location, restart_after_rollback_to_dse_6_9, set_dse_internode_ssl,
-                            set_dse_location, set_dse_nodesync, set_jvm_options, stop_dse_nodes_for_upgrade,
-                            stop_nodes_for_rollback_to_dse, wait_for_hints_delivered)
+from .dse_procedure import (DSE_6_9_STALE_VERSION_HINT_ERROR, DSE_JVM_OPTIONS, dse_snitch_location,
+                            restart_after_rollback_to_dse_6_9, set_dse_internode_ssl, set_dse_location, set_dse_nodesync,
+                            set_jvm_options, stop_dse_nodes_for_upgrade, stop_nodes_for_rollback_to_dse,
+                            wait_for_hints_delivered)
 from .upgrade_manifest import (build_downgrade_pairs,
                                CC4, CC5, DSE_6_9, HCD_1, HCD_2, dse_mode_path,
                                get_cluster_class, upgrade_options)
@@ -244,6 +245,9 @@ class TestDowngrade(Tester):
         self.install_nodetool_legacy_parsing()
         to_dse = self.is_dse_mode_path()
         if to_dse:
+            ignored = self.fixture_dtest_setup.ignore_log_patterns
+            if version_meta.family == DSE_6_9 and DSE_6_9_STALE_VERSION_HINT_ERROR not in ignored:
+                self.fixture_dtest_setup.ignore_log_patterns = (DSE_6_9_STALE_VERSION_HINT_ERROR,)
             logger.debug('Shutting down nodes: ' + ', '.join(node.name for node in nodes))
             stop_nodes_for_rollback_to_dse(nodes, wait_other_notice=False)
         else:
