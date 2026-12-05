@@ -16,9 +16,10 @@ from multiprocessing import Process, Queue
 from cassandra import AuthenticationFailed, ConsistencyLevel, InvalidRequest, Unauthorized, WriteFailure, WriteTimeout
 from cassandra.cluster import NoHostAvailable
 from cassandra.query import BatchStatement, BatchType, SimpleStatement
+from ccmlib.node import NodeError
 
 from dtest import Tester, mk_bman_path
-from tools.assertions import assert_all, assert_none, assert_one
+from tools.assertions import assert_all, assert_none, assert_not_running, assert_one
 from tools.misc import generate_ssl_stores
 from .dse_procedure import (DSE_6_9_STALE_VERSION_HINT_ERROR, DSE_JVM_OPTIONS, assert_no_transaction_logs,
                             dse_snitch_location, mark_from_dse, prepare_files_for_rollback_to_dse, repair_after_upgrade,
@@ -366,10 +367,11 @@ class TestDowngrade(Tester):
             node.start(wait_other_notice=400, wait_for_binary_proto=True,
                        jvm_args=['-Dcassandra.disable_max_protocol_auto_override=true'])
 
-    def upgrade_to_starting_version(self, internode_ssl=False, nodes=None, killed=False):
+    def upgrade_to_starting_version(self, internode_ssl=False, nodes=None, killed=False, start=True):
         """
         Upgrades the nodes (all by default), a node at a time, to the version the cluster is rolled back from. With
         *killed*, the nodes were killed and are started on that version as they are, with no drain and no file moved.
+        Without *start*, the nodes are set up on that version and left stopped.
         """
         starting_meta, target_meta = self.test_version_metas
         from_dse = self.is_dse_mode_path()
@@ -398,8 +400,9 @@ class TestDowngrade(Tester):
                     node.set_configuration_options({'server_encryption_options': {'enabled': True, 'enable_legacy_ssl_storage_port': True}})
                 set_dse_location(node, self.dse_location)
                 set_auth_classes(self.cluster, node)
-            logger.debug('Starting %s on %s' % (node.name, starting_meta.version))
-            node.start(wait_other_notice=400, wait_for_binary_proto=True)
+            if start:
+                logger.debug('Starting %s on %s' % (node.name, starting_meta.version))
+                node.start(wait_other_notice=400, wait_for_binary_proto=True)
 
     def _prune_config_for_downgrade(self, node, target_meta):
         """
@@ -816,6 +819,53 @@ class DseRollbackMixin(object):
         assert_all(session, "SELECT k, c, v, a FROM ks.t", rows, ignore_order=True)
         assert_all(session, "SELECT k, c, v, a FROM ks.t_two", [row for row in rows if row[3] is not None], ignore_order=True)
         session.cluster.shutdown()
+
+    def test_upgrade_refused_with_removed_compaction_strategy(self):
+        """
+        A node with a table on NoopCompactionStrategy, which converged core 5.0 doesn't have, doesn't start in the DSE
+        mode and names the table, and starts on DSE again. Once the table is altered to TimeWindowCompactionStrategy
+        on DSE, the node starts in the mode and has the table's rows on its own.
+        """
+        self.prepare()
+        target_meta = self.test_version_metas[1]
+        cluster = self.cluster
+        cluster.populate(3)
+        set_jvm_options(cluster.nodelist(), *DSE_JVM_OPTIONS)
+        [node.start(use_jna=True, wait_for_binary_proto=True) for node in cluster.nodelist()]
+        node1, node2, node3 = cluster.nodelist()
+        self.dse_location = dse_snitch_location(cluster, node1)
+        refusal = "doesn't start with keyspaces or tables whose replication, compaction or compression this release doesn't have"
+        self.fixture_dtest_setup.ignore_log_patterns = (refusal,)
+
+        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
+        session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
+        session.execute("CREATE TABLE ks.t (k int PRIMARY KEY, v int) WITH compaction = {'class': 'NoopCompactionStrategy'}")
+        for k in range(10):
+            session.execute(SimpleStatement("INSERT INTO ks.t (k, v) VALUES ({}, {})".format(k, k), consistency_level=ConsistencyLevel.ALL))
+        session.cluster.control_connection.wait_for_schema_agreement()
+        session.cluster.shutdown()
+
+        self.upgrade_to_starting_version(nodes=[node1], start=False)
+        mark = node1.mark_log()
+        try:
+            node1.start(wait_other_notice=False, wait_for_binary_proto=False)
+        except NodeError:
+            # the node can exit before ccm sees it running
+            pass
+        node1.watch_log_for(refusal + ": ALTER them on DSE before the upgrade: ks.t: Unable to find compaction strategy class "
+                            "'org.apache.cassandra.db.compaction.NoopCompactionStrategy'", from_mark=mark, timeout=300)
+        assert_not_running(node1)
+        self.downgrade_to_version(target_meta, partial=True, nodes=(node1,), killed=True)
+
+        session = self.patient_exclusive_cql_connection(node2, protocol_version=self.protocol_version)
+        session.execute("ALTER TABLE ks.t WITH compaction = {'class': 'TimeWindowCompactionStrategy'}")
+        session.cluster.control_connection.wait_for_schema_agreement()
+        session.cluster.shutdown()
+
+        self.upgrade_to_starting_version(nodes=[node1])
+        node2.stop(wait_other_notice=True)
+        node3.stop(wait_other_notice=True)
+        self._assert_rows_at_one(node1, [[k, k] for k in range(10)])
 
     def _write_and_kill(self, node, others, keys, deleted, segments, hints):
         """
