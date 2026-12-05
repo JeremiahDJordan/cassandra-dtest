@@ -3801,11 +3801,44 @@ class TestCQL(UpgradeTester):
                   "SELECT COUNT(*) FROM {ks}.purged WHERE k = {k}", [[0]]),
                  (["DELETE FROM {ks}.t WHERE k = {k}"], "SELECT * FROM {ks}.t WHERE k = {k}", []),
                  (["INSERT INTO {ks}.t (k, s) VALUES ({k}, 1)"], "SELECT s, v FROM {ks}.t WHERE k = {k}", [[1, None]])]
+        mismatches = self._read_at_all_through_each_node(cursor, cases)
+        assert not mismatches, 'digest mismatches: {}'.format(mismatches)
+
+    def test_static_content_without_static_columns(self):
+        """
+        Reads at ALL that select no static column, through either node with no digest mismatch, from memtables and
+        sstables, also through a node that isn't a replica: a partition with only a static row, read whole, returns its
+        static content, and one with a static row and a row returns the row, read whole and by its clustering key.
+        """
+        if self.RF == 1:
+            pytest.skip('a read at ALL compares digests only with several replicas')
+        if not self.is_dse_mode_path():
+            pytest.skip('the DSE modes fetch static columns as DSE coordinators do')
+        cursor = self.prepare()
+        cursor.execute("CREATE KEYSPACE ks2 WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 2}")
+        for keyspace in ('ks', 'ks2'):
+            cursor.execute("CREATE TABLE {}.t (k int, c int, s int static, v int, PRIMARY KEY (k, c))".format(keyspace))
+        static = "INSERT INTO {ks}.t (k, s) VALUES ({k}, 1)"
+        row = "INSERT INTO {ks}.t (k, c, v) VALUES ({k}, 1, 1)"
+        # (writes, query, rows)
+        cases = [([static], "SELECT v FROM {ks}.t WHERE k = {k}", [[None]]),
+                 ([static], "SELECT v FROM {ks}.t WHERE k IN ({k}, {k2})", [[None]]),
+                 ([static, row], "SELECT v FROM {ks}.t WHERE k = {k}", [[1]]),
+                 ([static, row], "SELECT v FROM {ks}.t WHERE k = {k} AND c = 1", [[1]])]
+        mismatches = self._read_at_all_through_each_node(cursor, cases)
+        assert not mismatches, 'digest mismatches: {}'.format(mismatches)
+
+    def _read_at_all_through_each_node(self, cursor, cases):
+        """
+        Writes each case's (writes, query, rows) partition, in ks and in ks2 with a key whose replicas don't include the
+        coordinator, then reads it at ALL from memtables and from sstables: through the first node before the upgrade,
+        then through the upgraded node and through a node on the old version. Asserts the rows and returns the reads
+        that saw a digest mismatch.
+        """
         counter = itertools.count()
         nodes = self.cluster.nodelist()
 
         def next_key(session, keyspace, coordinator):
-            # in ks2, a key whose replicas don't include the coordinator
             while True:
                 k = next(counter)
                 replicas = [h.address for h in session.cluster.metadata.get_replicas(keyspace, struct.pack('>i', k))]
@@ -3828,7 +3861,7 @@ class TestCQL(UpgradeTester):
                 time.sleep(2)
                 for query, rows in reads:
                     result = session.execute(SimpleStatement(query, consistency_level=ConsistencyLevel.ALL), trace=True)
-                    assert rows_to_list(result) == rows, query
+                    assert rows_to_list(result) == rows, '{} through {}{}'.format(query, coordinator.name, ' (flushed)' if flushed else '')
                     if any('mismatch' in event.description.lower() for event in result.get_query_trace(max_wait_sec=120).events):
                         mismatches.append('{} through {}{}'.format(query, coordinator.name, ' (flushed)' if flushed else ''))
             return mismatches
@@ -3838,7 +3871,7 @@ class TestCQL(UpgradeTester):
         mismatches = check(cursor, nodes[0])
         for is_upgraded, cursor in self.do_upgrade(cursor):
             mismatches.extend(check(cursor, nodes[0] if is_upgraded else nodes[1]))
-        assert not mismatches, 'digest mismatches: {}'.format(mismatches)
+        return mismatches
 
     def test_intersection_logic_returns_empty_result(self):
         """
