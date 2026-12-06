@@ -839,8 +839,9 @@ class DseRollbackMixin(object):
         [node.start(use_jna=True, wait_for_binary_proto=True) for node in cluster.nodelist()]
         node1, node2, node3 = cluster.nodelist()
         self.dse_location = dse_snitch_location(cluster, node1)
-        refusal = "doesn't start with keyspaces or tables whose replication, compaction or compression this release doesn't have"
-        self.fixture_dtest_setup.ignore_log_patterns = (refusal,)
+        refusal = "ks.t: Unable to find compaction strategy class 'org.apache.cassandra.db.compaction.NoopCompactionStrategy'. " \
+                  "ALTER it on DSE before the upgrade"
+        self.fixture_dtest_setup.ignore_log_patterns = ("Error while loading schema", "ALTER it on DSE before the upgrade")
 
         session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
         session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
@@ -857,8 +858,7 @@ class DseRollbackMixin(object):
         except NodeError:
             # the node can exit before ccm sees it running
             pass
-        node1.watch_log_for(refusal + ": ALTER them on DSE before the upgrade: ks.t: Unable to find compaction strategy class "
-                            "'org.apache.cassandra.db.compaction.NoopCompactionStrategy'", from_mark=mark, timeout=300)
+        node1.watch_log_for(re.escape(refusal), from_mark=mark, timeout=300)
         assert_not_running(node1)
         self.downgrade_to_version(target_meta, partial=True, nodes=(node1,), killed=True)
 
