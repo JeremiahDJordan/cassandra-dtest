@@ -1275,8 +1275,9 @@ class DseRollbackMixin(object):
         node3.start(wait_other_notice=True, wait_for_binary_proto=True)
         for node in (node1, node2, node4):
             (wait_for_dse_hints_delivered if node is node1 else wait_for_hints_delivered)(node)
-        # the replica applies the view updates of the hinted base writes after the hints
+        # the replica applies the hinted base writes and sends their view updates through its batchlog
         time.sleep(5)
+        self._wait_for_empty_batchlog(node3)
         self._assert_views(coordinators=(node3, node4))
 
         for node in (node2, node4):
@@ -1395,6 +1396,17 @@ class DseRollbackMixin(object):
             session.cluster.shutdown()
         # view updates reach the view replicas after the base write
         time.sleep(5)
+
+    def _wait_for_empty_batchlog(self, node, timeout=60):
+        """
+        Waits until the node's batchlog is empty: the writes it sent through it, such as view updates, are acknowledged.
+        """
+        session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
+        deadline = time.time() + timeout
+        while list(session.execute("SELECT id FROM system.batches")):
+            assert time.time() < deadline, 'batchlog of {} not empty after {} seconds'.format(node.name, timeout)
+            time.sleep(1)
+        session.cluster.shutdown()
 
     def _assert_views(self, coordinators):
         """
