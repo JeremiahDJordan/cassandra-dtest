@@ -1242,10 +1242,12 @@ class DseRollbackMixin(object):
         Materialized views DSE made, of its legacy format and of DSE 6.7's format with hidden columns, keep their rows
         while two of four nodes run in the DSE mode and after they go back to DSE: writes through every node move rows
         between view partitions, into and out of a filter, keep them live through a hidden column only and delete them,
-        also while a DSE node is down and gets hints, and after the base tables' sstables are compacted on the mode nodes
-        and one is truncated through a mode node. Reads at ALL through a DSE node and a mode node return the rows the
-        view definitions give from the base tables, with no digest mismatch between DSE and mode replicas, also after
-        the nodes that went back compact the views' sstables they wrote. The mode nodes refuse to change the base tables.
+        also while a DSE node is down and gets hints, and after the base tables' sstables are compacted on the mode
+        nodes and one is truncated through a mode node. Reads at ALL through a DSE node and a mode node return the rows
+        the view definitions give from the base tables, with no digest mismatch between DSE and mode replicas, but one a
+        read repair resolves in the legacy view's partitions rows moved out of and the view partitions of the keys
+        written while the DSE node is down, also after the nodes that went back compact the views' sstables they wrote.
+        The mode nodes refuse to change the base tables.
         """
         self.prepare()
         target_meta = self.test_version_metas[1]
@@ -1301,11 +1303,12 @@ class DseRollbackMixin(object):
     @pytest.mark.timeout(3000)
     def test_upgrade_with_views(self):
         """
-        Materialized views DSE made keep their rows through the upgrade from DSE to the DSE mode, UPGRADING and NONE, with
-        writes through every node at each step and reads at ALL with no digest mismatch. In NONE, a column added to a base
-        table gets a hidden column in the view that selects only the base key, which keeps a row live through it; a
-        column no view needs for its rows' liveness is dropped from the views too, and dropping a column of a base table
-        with a filtered view and a legacy view is refused.
+        Materialized views DSE made keep their rows through the upgrade from DSE to the DSE mode, UPGRADING and NONE,
+        with writes through every node at each step and reads at ALL with no digest mismatch, but one a read repair
+        resolves in the legacy view's partitions rows moved out of. In NONE, a column added to a base table gets a
+        hidden column in the view that selects only the base key, which keeps a row live through it; a column no view
+        needs for its rows' liveness is dropped from the views too, and dropping a column of a base table with a
+        filtered view and a legacy view is refused.
         """
         self.prepare()
         cluster = self.cluster
@@ -1372,12 +1375,18 @@ class DseRollbackMixin(object):
                 time.sleep(1)
             session.cluster.shutdown()
 
+    # the base keys _write_views wrote below ALL
+    keys_below_all = frozenset()
+
     def _write_views(self, round, nodes=None, cl=ConsistencyLevel.ALL):
         """
         Writes VIEW_WRITES of a new base key through each of the nodes, all by default, with timestamps after those of
         the earlier rounds.
         """
-        for i, node in enumerate(nodes or self.cluster.nodelist()):
+        nodes = nodes or self.cluster.nodelist()
+        if cl != ConsistencyLevel.ALL:
+            self.keys_below_all |= {10 * round + i for i in range(len(nodes))}
+        for i, node in enumerate(nodes):
             k = 10 * round + i
             ts = 1000000 * (round + 1)
             session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
@@ -1390,7 +1399,8 @@ class DseRollbackMixin(object):
     def _assert_views(self, coordinators):
         """
         Reads each partition of the views at ALL through each coordinator: the rows the view definitions give from the
-        base tables, with no digest mismatch.
+        base tables, with no digest mismatch that a read repair doesn't resolve in the legacy view's partitions rows
+        moved out of and the view partitions holding rows of keys written below ALL, and none elsewhere.
         """
         session = self.patient_exclusive_cql_connection(coordinators[0], protocol_version=self.protocol_version)
         all_cl = ConsistencyLevel.ALL
@@ -1400,7 +1410,12 @@ class DseRollbackMixin(object):
         session.cluster.shutdown()
         # the keys of VIEW_WRITES' rounds, and the rows they move away from
         keys = [10 * round + i for round in range(5) for i in range(len(self.cluster.nodelist()))]
-        expected = []
+        # each replica of the legacy view gets the deletion of a row moved out of a partition from its own base replica,
+        # with that replica's time, which the digest includes: the partition's other rows are read on their own first
+        moved = [r.k for r in t if r.c == 1 and r.v == r.k + 100]
+        moved_from = {"SELECT v, k, c, a, b FROM ks.t_lt WHERE v = {}".format(k) for k in moved}
+        expected = [("SELECT v, k, c, a, b FROM ks.t_lt WHERE v = {} AND k = {} AND c = 2".format(k, k),
+                     [[r.v, r.k, r.c, r.a, r.b] for r in t if r.v == k and r.k == k and r.c == 2]) for k in moved]
         for v in set(keys) | {k + 100 for k in keys} | {7}:
             expected.append(("SELECT v, k, c, a FROM ks.t_v WHERE v = {}".format(v), [[r.v, r.k, r.c, r.a] for r in t if r.v == v]))
             expected.append(("SELECT v, k, c, a, b FROM ks.t_lt WHERE v = {}".format(v), [[r.v, r.k, r.c, r.a, r.b] for r in t if r.v == v]))
@@ -1414,13 +1429,24 @@ class DseRollbackMixin(object):
         for k in keys + [999]:
             expected.append(("SELECT k, c, v, a, b FROM ks.t WHERE k = {}".format(k), [[r.k, r.c, r.v, r.a, r.b] for r in t if r.k == k]))
 
+        # the base replicas of a key written below ALL can apply its writes in different orders, which leaves different
+        # tombstones in the view partitions holding its rows
+        def holds_key_below_all(query):
+            m = re.search(r'FROM ks\.(?:t_v|t_lt|t_f|t_lf|t2_k|t3_two) WHERE (\w) = (\d+)$', query)
+            below = self.keys_below_all | {k + 100 for k in self.keys_below_all}
+            return bool(m and below) and (m.group(1) == 'c' or int(m.group(2)) in below | {7})
+
         mismatches = []
         for node in coordinators:
             session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
             for query, rows in expected:
-                result = session.execute(SimpleStatement(query, consistency_level=all_cl), trace=True)
-                assert sorted(list(row) for row in result) == sorted(rows), '{} through {}'.format(query, node.name)
-                if any('mismatch' in e.description.lower() for e in result.get_query_trace(max_wait_sec=60).events):
+                for _ in range(2):
+                    result = session.execute(SimpleStatement(query, consistency_level=all_cl), trace=True)
+                    assert sorted(list(row) for row in result) == sorted(rows), '{} through {}'.format(query, node.name)
+                    mismatch = any('mismatch' in e.description.lower() for e in result.get_query_trace(max_wait_sec=60).events)
+                    if not mismatch or (query not in moved_from and not holds_key_below_all(query)):
+                        break
+                if mismatch:
                     mismatches.append('{} through {}'.format(query, node.name))
             session.cluster.shutdown()
         assert not mismatches, 'digest mismatches: {}'.format(mismatches)
