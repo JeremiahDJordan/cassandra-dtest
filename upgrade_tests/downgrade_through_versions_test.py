@@ -9,15 +9,17 @@ import random
 import re
 import shutil
 import subprocess
+import threading
 import time
 import uuid
 
 from collections import defaultdict
+from contextlib import contextmanager
 from multiprocessing import Process, Queue
 
 from cassandra import ConsistencyLevel, WriteTimeout
 from cassandra.query import BatchStatement, BatchType, SimpleStatement
-from ccmlib.node import NodeError
+from ccmlib.node import NodeError, ToolError
 
 from dtest import Tester
 from tools.assertions import assert_all, assert_invalid, assert_none, assert_not_running, assert_one
@@ -695,6 +697,210 @@ class DseRollbackMixin(object):
         wait_for_hints_files_gone(node1, '*-1.hints')
         node1.stop(wait_other_notice=True)
         self._assert_alone_rows(node2, node3, rows)
+
+    @pytest.mark.timeout(3600)
+    def test_full_repair_while_mixed(self):
+        """
+        With one node in the DSE mode and two DSE nodes, a full repair started on either kind of node finds replicas
+        that are in sync consistent and streams nothing, and streams the rows and counter updates that only some replicas
+        took both ways, after which a repair finds them consistent. A repair a DSE node starts doesn't delay writes at ALL
+        that it coordinates, and one of a keyspace whose tables all have NodeSync on, which DSE leaves out, succeeds. The
+        node in the DSE mode refuses an incremental repair, also one that a DSE node starts.
+        """
+        self.prepare()
+        cluster = self.cluster
+        cluster.populate(3)
+        set_jvm_options(cluster.nodelist(), *DSE_JVM_OPTIONS)
+        [node.start(use_jna=True, wait_for_binary_proto=True) for node in cluster.nodelist()]
+        node1, node2, node3 = cluster.nodelist()
+        self.dse_location = dse_snitch_location(cluster, node1)
+
+        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
+        for ks in ('ks', 'ks2'):
+            session.execute("CREATE KEYSPACE {} WITH replication = {{'class': 'SimpleStrategy', 'replication_factor': 3}}".format(ks))
+        session.execute("CREATE TABLE ks.t (k int PRIMARY KEY, v int) WITH nodesync = {'enabled': 'false'}")
+        session.execute("CREATE TABLE ks.n (k int PRIMARY KEY, n counter) WITH nodesync = {'enabled': 'false'}")
+        session.execute("CREATE TABLE ks.w (k int PRIMARY KEY, v int) WITH nodesync = {'enabled': 'false'}")
+        session.execute("CREATE TABLE ks2.t (k int PRIMARY KEY, v int) WITH nodesync = {'enabled': 'true'}")
+        for k in range(10):
+            session.execute(SimpleStatement("INSERT INTO ks.t (k, v) VALUES ({}, {})".format(k, k), consistency_level=ConsistencyLevel.ALL))
+            session.execute(SimpleStatement("UPDATE ks.n SET n = n + 1 WHERE k = {}".format(k), consistency_level=ConsistencyLevel.ALL))
+            session.execute(SimpleStatement("INSERT INTO ks2.t (k, v) VALUES ({}, {})".format(k, k), consistency_level=ConsistencyLevel.ALL))
+        session.cluster.control_connection.wait_for_schema_agreement()
+        session.cluster.shutdown()
+        cluster.flush()
+
+        self.upgrade_to_starting_version(nodes=[node1])
+        for coordinator in (node1, node2):
+            assert not self._repair_streams(coordinator, 'ks'), 'in sync, repaired from {}'.format(coordinator.name)
+        node2.nodetool('repair -full ks2')
+
+        self.fixture_dtest_setup.ignore_log_patterns = tuple(self.fixture_dtest_setup.ignore_log_patterns) + (
+            'Incremental repair is refused', 'Got negative replies from endpoints')
+        with pytest.raises(ToolError, match=r'Incremental repair is refused .*; run a full repair \(nodetool repair --full\)'):
+            node1.nodetool('repair ks')
+        mark = node1.mark_log()
+        with pytest.raises(ToolError):
+            node2.nodetool('repair -inc ks')
+        assert node1.grep_log('Rejecting repair .*Incremental repair is refused', from_mark=mark)
+
+        counters = {k: 1 for k in range(10)}
+        for coordinator, other, keys in ((node2, node1, range(10, 20)), (node1, node2, range(20, 30))):
+            self._write_only_on(node1, node2, node3, keys[:5], counters)
+            self._write_only_on(node2, node1, node3, keys[5:], counters)
+            latencies = []
+            with self._writes_at_all(node2, latencies):
+                assert self._repair_streams(coordinator, 'ks'), 'diverged, repaired from {}'.format(coordinator.name)
+            assert latencies and max(latencies) < 2, 'writes through {} during the repair: {}'.format(node2.name, latencies)
+            assert not self._repair_streams(other, 'ks'), 'repaired from {}, then from {}'.format(coordinator.name, other.name)
+
+        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
+        assert_all(session, "SELECT k, v FROM ks.t", [[k, k] for k in range(30)], cl=ConsistencyLevel.ALL, ignore_order=True)
+        assert_all(session, "SELECT k, n FROM ks.n", [[k, n] for k, n in counters.items()], cl=ConsistencyLevel.ALL, ignore_order=True)
+        session.cluster.shutdown()
+
+    @pytest.mark.timeout(3600)
+    def test_zero_copy_streams_from_dse_while_mixed(self):
+        """
+        DSE nodes, which stream with zero copy by default, send a node in the DSE mode an entire sstable whose rows it
+        lacks, and the part of an sstable holding the rows it lacks when it has the others. The node then has every row on
+        its own, and finds it through an SAI index, also after a major compaction.
+        """
+        self.prepare()
+        cluster = self.cluster
+        cluster.populate(3)
+        set_jvm_options(cluster.nodelist(), *DSE_JVM_OPTIONS)
+        [node.start(use_jna=True, wait_for_binary_proto=True) for node in cluster.nodelist()]
+        node1, node2, node3 = cluster.nodelist()
+        self.dse_location = dse_snitch_location(cluster, node1)
+
+        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
+        session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
+        session.execute("CREATE TABLE ks.t (k int PRIMARY KEY, v text) WITH nodesync = {'enabled': 'false'}")
+        session.execute("CREATE CUSTOM INDEX ON ks.t (v) USING 'StorageAttachedIndex'")
+        session.cluster.control_connection.wait_for_schema_agreement()
+        session.cluster.shutdown()
+        self.upgrade_to_starting_version(nodes=[node1])
+        for node in cluster.nodelist():
+            node.nodetool('disableautocompaction ks t')
+
+        # rows only the DSE nodes have, in sstables of their own
+        rows = {k: ''.join(uuid.uuid4().hex for _ in range(6)) for k in range(1000)}
+        self._write_without(node1, (node2, node3), rows)
+        node2.flush()
+        node3.flush()
+        mark = node1.mark_log(filename='debug.log')
+        node1.nodetool('repair -full ks t')
+        assert node1.grep_log(r'Incoming stream entireSSTable=true components=.*Data', filename='debug.log', from_mark=mark)
+        assert not node1.grep_log('partial sstables', filename='debug.log', from_mark=mark)
+        self._assert_compacted_rows(node1, node2, node3, rows)
+
+        # rows the DSE nodes have in the same sstables as rows all nodes have
+        shared = {k: ''.join(uuid.uuid4().hex for _ in range(6)) for k in range(1000, 2000)}
+        session = self.patient_cql_connection(node2, protocol_version=self.protocol_version)
+        for k, v in shared.items():
+            session.execute(SimpleStatement("INSERT INTO ks.t (k, v) VALUES ({}, '{}') USING TIMESTAMP 1000".format(k, v), consistency_level=ConsistencyLevel.ALL))
+        session.cluster.shutdown()
+        node1.flush()
+        lacking = {k: ''.join(uuid.uuid4().hex for _ in range(6)) for k in range(2000, 2050)}
+        self._write_without(node1, (node2, node3), lacking)
+        node2.flush()
+        node3.flush()
+        mark = node1.mark_log(filename='debug.log')
+        node1.nodetool('repair -full ks t')
+        assert node1.grep_log('Received from .* the partial sstables', filename='debug.log', from_mark=mark)
+        self._assert_compacted_rows(node1, node2, node3, {**rows, **shared, **lacking})
+
+    def _write_without(self, node, others, rows):
+        """
+        Writes `rows` to ks.t at ONE through the first of `others` while `node` is down, with no hints for it.
+        """
+        for other in others:
+            other.nodetool('disablehandoff')
+        node.stop(wait_other_notice=True)
+        session = self.patient_exclusive_cql_connection(others[0], protocol_version=self.protocol_version)
+        for k, v in rows.items():
+            session.execute(SimpleStatement("INSERT INTO ks.t (k, v) VALUES ({}, '{}') USING TIMESTAMP 1000".format(k, v), consistency_level=ConsistencyLevel.ONE))
+        session.cluster.shutdown()
+        node.start(wait_for_binary_proto=True)
+        for other in others:
+            other.nodetool('enablehandoff')
+
+    def _assert_compacted_rows(self, node, node2, node3, rows):
+        """
+        `node` has `rows` on its own, and finds each through the index on v, before and after a major compaction.
+        """
+        node2.stop(wait_other_notice=True)
+        node3.stop(wait_other_notice=True)
+        expected = [[k, v] for k, v in rows.items()]
+        for compact in (False, True):
+            if compact:
+                node.nodetool('compact ks t')
+            self._assert_rows_at_one(node, expected)
+            session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
+            for k, v in rows.items():
+                assert_one(session, "SELECT k FROM ks.t WHERE v = '{}'".format(v), [k], cl=ConsistencyLevel.ONE)
+            session.cluster.shutdown()
+        node2.start(wait_for_binary_proto=True)
+        node3.start(wait_for_binary_proto=True)
+
+    def _repair_streams(self, coordinator, keyspace):
+        """
+        Runs a full repair of `keyspace` from `coordinator`, and returns the lines in which a node logged a stream session
+        of it.
+        """
+        nodes = self.cluster.nodelist()
+        marks = [node.mark_log() for node in nodes]
+        coordinator.nodetool('repair -full {}'.format(keyspace))
+        return [line for node, mark in zip(nodes, marks) for line, _ in node.grep_log(r'streaming (plan|session) for Repair', from_mark=mark)]
+
+    @contextmanager
+    def _writes_at_all(self, node, latencies):
+        """
+        Writes rows to ks.w at ALL through `node` until the block ends, and adds the time each took to `latencies`.
+        """
+        session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
+        done = threading.Event()
+        errors = []
+
+        def write():
+            k = 0
+            while not done.is_set():
+                start = time.time()
+                try:
+                    session.execute(SimpleStatement("INSERT INTO ks.w (k, v) VALUES ({}, {})".format(k, k), consistency_level=ConsistencyLevel.ALL))
+                except Exception as e:
+                    errors.append(e)
+                latencies.append(time.time() - start)
+                k += 1
+
+        writer = threading.Thread(target=write)
+        writer.start()
+        try:
+            yield
+        finally:
+            done.set()
+            writer.join()
+            session.cluster.shutdown()
+        assert not errors, 'writes at ALL through {}: {}'.format(node.name, errors)
+
+    def _write_only_on(self, node, missing, other, keys, counters):
+        """
+        Writes rows of `keys` and adds 10 to their counters at ONE through `node` while `missing` is down, with no hints
+        for it, so that only `missing` lacks them.
+        """
+        for n in (node, other):
+            n.nodetool('disablehandoff')
+        missing.stop(wait_other_notice=True)
+        session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
+        for k in keys:
+            session.execute(SimpleStatement("INSERT INTO ks.t (k, v) VALUES ({}, {})".format(k, k), consistency_level=ConsistencyLevel.ONE))
+            session.execute(SimpleStatement("UPDATE ks.n SET n = n + 10 WHERE k = {}".format(k % 10), consistency_level=ConsistencyLevel.ONE))
+            counters[k % 10] += 10
+        session.cluster.shutdown()
+        missing.start(wait_for_binary_proto=True)
+        for n in (node, other):
+            n.nodetool('enablehandoff')
 
     def test_upgrade_refused_with_removed_compaction_strategy(self):
         """
