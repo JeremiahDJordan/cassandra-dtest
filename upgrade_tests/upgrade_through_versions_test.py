@@ -367,6 +367,8 @@ class TestUpgrade(Tester):
             # and when it does, it gets replayed and everything is fine.
             r'Can\'t send migration request: node.*is down',
             r'RejectedExecutionException.*ThreadPoolExecutor has shut down',
+            # DSE 5.1 at its start
+            r'The following nodes seems to be down',
             # Occurs due to test/ccm writing topo on down nodes
             r'Cannot update data center or rack from.*for live host',
             # Normal occurance. See CASSANDRA-12026. Likely won't be needed after C* 4.0.
