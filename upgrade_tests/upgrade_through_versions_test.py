@@ -633,7 +633,9 @@ class TestUpgrade(Tester):
             self.install_legacy_parsing(node)
             logger.debug("Set new cassandra dir for %s: %s" % (node.name, node.get_install_dir()))
             if internode_ssl and node.get_cassandra_version() >= '4.0':
-                node.set_configuration_options({'server_encryption_options': {'enabled': True, 'enable_legacy_ssl_storage_port': True}})
+                # the DSE mode and UPGRADING after it listen on ssl_storage_port without the legacy option
+                node.set_configuration_options({'server_encryption_options': {'enabled': True,
+                                                                              'enable_legacy_ssl_storage_port': not self.is_dse_mode_path()}})
 
             if LooseVersion(version_meta.family) >= CASSANDRA_5_0 or node.is_converged_core():
                 # only clusters starting from <5.0 will have enable_scripted_user_defined_functions=true
