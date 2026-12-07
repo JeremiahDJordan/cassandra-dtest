@@ -11,7 +11,7 @@ from ccmlib import common
 from ccmlib.dse.dse_cluster import DseCluster
 from ccmlib.dse.dse_node import DseNode
 
-from .upgrade_manifest import DSE_6_9, DSE_MODES
+from .upgrade_manifest import DSE_5_1, DSE_6_9, DSE_MODES
 
 logger = logging.getLogger(__name__)
 
@@ -295,16 +295,18 @@ def set_dse_internode_ssl(cluster, meta):
     cluster._update_config()
 
 
-def set_dse_nodesync(cluster):
+def set_dse_options(cluster, family):
     """
-    Turns DSE's NodeSync service off while the cluster is a DSE cluster, as the upgrade procedure does: it sends DSE's
-    own messages to the other nodes. Converged core 5.0 doesn't take the option. Called on a change of the cluster's
-    class, before its install is set, so the option isn't persisted here.
+    Sets the options the upgrade procedure gives DSE nodes of `family` while the cluster is a DSE cluster: DSE 6's
+    NodeSync service off, as it sends DSE's own messages to the other nodes, and DSE 5.1's Thrift server off. Converged
+    core 5.0 takes neither option. Called on a change of the cluster's class, before its install is set, so the options
+    aren't persisted here.
     """
+    option, value = ('start_rpc', False) if family == DSE_5_1 else ('nodesync', {'enabled': False})
     if isinstance(cluster, DseCluster):
-        cluster._config_options['nodesync'] = {'enabled': False}
+        cluster._config_options[option] = value
     else:
-        cluster._config_options.pop('nodesync', None)
+        cluster._config_options.pop(option, None)
 
 
 def set_auth_classes(cluster, node):
