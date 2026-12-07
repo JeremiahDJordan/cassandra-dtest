@@ -2393,7 +2393,8 @@ class Dse51RollbackMixin(DseRollbackMixin):
         self.downgrade_to_version(self.test_version_metas[1], partial=True, nodes=(node1,))
         # system_distributed has RF 3
         node3.decommission(force=True)
-        node3.stop(wait_other_notice=True)
+        # a node that left isn't marked down
+        node3.stop(wait_other_notice=False)
         self.cluster.remove(node3)
         session = self.patient_cql_connection(node2, protocol_version=self.protocol_version)
         for k in range(20):
