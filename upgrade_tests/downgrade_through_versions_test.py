@@ -33,7 +33,7 @@ from .dse_procedure import (DSE_6_9_STALE_VERSION_HINT_ERROR, DSE_JVM_OPTIONS, G
                             stop_nodes_for_rollback_to_dse, tiered_table_directories, wait_for_dse_hints_delivered,
                             wait_for_hints_delivered, wait_for_hints_files_gone)
 from .upgrade_manifest import (build_downgrade_pairs,
-                               CC4, CC5, DSE_6_8, DSE_6_9, HCD_1, HCD_2, dse_mode_path,
+                               CC4, CC5, DSE_5_1, DSE_6_8, DSE_6_9, HCD_1, HCD_2, dse_mode_path,
                                get_cluster_class, upgrade_options)
 from .upgrade_through_versions_test import (data_writer, data_checker,
                                             counter_incrementer, counter_checker)
@@ -58,6 +58,7 @@ DSE_ROLLBACK_OPTIONS_TO_PRUNE = [
     'server_encryption_options',
     'tiered_storage_options',
     'dse_table_features_enabled',
+    'sstable',
 ]
 
 
@@ -623,6 +624,17 @@ class DseRollbackMixin(object):
     Can be mixed into TestDowngrade for a rollback to DSE, to check that DSE reads the state a node wrote in the DSE
     compatibility mode.
     """
+    # the commit log segments and hints files DSE writes, and those the node writes in the DSE mode
+    DSE_SEGMENTS, DSE_HINTS = 'CommitLog-680-*', '*-v1.hints'
+    MODE_SEGMENTS, MODE_HINTS = 'CommitLog-6-*', '*-1.hints'
+    INDEX_ON_V = "CREATE CUSTOM INDEX ON ks.t (v) USING 'StorageAttachedIndex'"
+    SCHEMA_CHANGES = SCHEMA_CHANGES
+    REFUSED_SCHEMA_CHANGES = [
+        ("CREATE TABLE ddl_mode.ucs (k int PRIMARY KEY) WITH compaction = {'class': 'UnifiedCompactionStrategy'}",
+         "doesn't support: table ddl_mode.ucs: compaction strategy org.apache.cassandra.db.compaction.UnifiedCompactionStrategy"),
+    ]
+    # the index on v of SCHEMA_CHANGES is case insensitive
+    INDEXED_V = 'value{}'
 
     def test_rollback_with_paxos_batches_hints_and_indexes(self):
         """
@@ -645,7 +657,7 @@ class DseRollbackMixin(object):
         session.execute("CREATE KEYSPACE repaired WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
         session.execute("CREATE TABLE repaired.t (k int PRIMARY KEY)")
         session.execute("CREATE TABLE ks.t (k int PRIMARY KEY, v int{})".format(', e vector<float, 2>' if vectors else ''))
-        session.execute("CREATE CUSTOM INDEX ON ks.t (v) USING 'StorageAttachedIndex'")
+        session.execute(self.INDEX_ON_V)
         if vectors:
             session.execute("CREATE CUSTOM INDEX ON ks.t (e) USING 'StorageAttachedIndex'")
         session.cluster.control_connection.wait_for_schema_agreement()
@@ -748,24 +760,24 @@ class DseRollbackMixin(object):
         session.cluster.control_connection.wait_for_schema_agreement()
         session.cluster.shutdown()
 
-        self._write_and_kill(node1, (node2, node3), range(0, 10), 100, 'CommitLog-680-*', '*-v1.hints')
+        segments = self._write_and_kill(node1, (node2, node3), range(0, 10), 100, self.DSE_SEGMENTS, self.DSE_HINTS)
         self.upgrade_to_starting_version(nodes=[node1], killed=True)
         rows = [[k, 'v{}'.format(k)] for k in range(10)] + [[200, 'deleted']]
-        self._assert_killed_node_rows(node1, rows, 'CommitLog-680-*')
+        self._assert_killed_node_rows(node1, rows, segments)
         node2.start(wait_for_binary_proto=True)
         node3.start(wait_for_binary_proto=True)
-        wait_for_hints_files_gone(node1, '*-v1.hints')
+        wait_for_hints_files_gone(node1, self.DSE_HINTS)
         node1.stop(wait_other_notice=True)
         self._assert_alone_rows(node2, node3, rows)
 
         node1.start(wait_for_binary_proto=True)
-        self._write_and_kill(node1, (), range(10, 20), 200, 'CommitLog-6-*', '*-1.hints')
+        segments = self._write_and_kill(node1, (), range(10, 20), 200, self.MODE_SEGMENTS, self.MODE_HINTS)
         self.downgrade_to_version(target_meta, partial=True, nodes=(node1,), killed=True)
         rows = [[k, 'v{}'.format(k)] for k in range(20)]
-        self._assert_killed_node_rows(node1, rows, 'CommitLog-6-*')
+        self._assert_killed_node_rows(node1, rows, segments)
         node2.start(wait_for_binary_proto=True)
         node3.start(wait_for_binary_proto=True)
-        wait_for_hints_files_gone(node1, '*-1.hints')
+        wait_for_hints_files_gone(node1, self.MODE_HINTS)
         node1.stop(wait_other_notice=True)
         self._assert_alone_rows(node2, node3, rows)
 
@@ -1465,7 +1477,7 @@ class DseRollbackMixin(object):
     def _write_and_kill(self, node, others, keys, deleted, segments, hints):
         """
         Writes rows at ONE through `node` once `others` are down, and kills it once its commit log and hints are synced:
-        it leaves commit log segments and hints files named as `segments` and `hints`.
+        it leaves commit log segments and hints files named as `segments` and `hints`. Returns the segments.
         """
         for other in others:
             other.stop(wait_other_notice=True)
@@ -1479,14 +1491,14 @@ class DseRollbackMixin(object):
         node.stop(gently=False)
         for files in (os.path.join('commitlogs', segments), os.path.join('hints', hints)):
             assert glob.glob(os.path.join(node.get_path(), files)), 'no {} on {} when it was killed'.format(files, node.name)
+        return glob.glob(os.path.join(node.get_path(), 'commitlogs', segments))
 
     def _assert_killed_node_rows(self, node, rows, segments):
         """
-        The node started after it was killed has the rows on its own, and no commit log segment of the version it ran
-        before.
+        The node started after it was killed has the rows on its own, and none of the commit log segments it left.
         """
         self._assert_rows_at_one(node, rows)
-        left = glob.glob(os.path.join(node.get_path(), 'commitlogs', segments))
+        left = [segment for segment in segments if os.path.exists(segment)]
         assert not left, 'segments left on {} after its start: {}'.format(node.name, left)
 
     def _assert_alone_rows(self, node2, node3, rows):
@@ -1781,14 +1793,15 @@ class DseRollbackMixin(object):
 
         for node, keyspace in ((node1, 'ddl_mode'), (node2, 'ddl_dse')):
             session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
-            for statement in SCHEMA_CHANGES + (VECTOR_SCHEMA_CHANGES if vectors else []):
+            for statement in self.SCHEMA_CHANGES + (VECTOR_SCHEMA_CHANGES if vectors else []):
                 session.execute(statement.format(ks=keyspace))
             assert session.cluster.control_connection.wait_for_schema_agreement(wait_time=60)
             session.cluster.shutdown()
         self._assert_same_schema(keyspaces=('ddl_mode', 'ddl_dse'))
         session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
-        with pytest.raises(InvalidRequest, match="doesn't support: table ddl_mode.ucs: compaction strategy org.apache.cassandra.db.compaction.UnifiedCompactionStrategy"):
-            session.execute("CREATE TABLE ddl_mode.ucs (k int PRIMARY KEY) WITH compaction = {'class': 'UnifiedCompactionStrategy'}")
+        for statement, message in self.REFUSED_SCHEMA_CHANGES:
+            with pytest.raises(InvalidRequest, match=message):
+                session.execute(statement)
         session.cluster.shutdown()
         for node in (node1, node2, node3):
             session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
@@ -1862,7 +1875,7 @@ class DseRollbackMixin(object):
             session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
             for keyspace in ('ddl_mode', 'ddl_dse'):
                 for i in range(len(nodes)):
-                    assert_one(session, "SELECT k FROM {}.t WHERE v = 'value{}'".format(keyspace, i), [i], cl=ConsistencyLevel.ALL)
+                    assert_one(session, "SELECT k FROM {}.t WHERE v = '{}'".format(keyspace, self.INDEXED_V.format(i)), [i], cl=ConsistencyLevel.ALL)
                     assert_one(session, "SELECT k FROM {}.t WHERE n = {}".format(keyspace, 10 + i), [i], cl=ConsistencyLevel.ALL)
                     assert_one(session, "SELECT k FROM {}.t WHERE m CONTAINS KEY 'key{}'".format(keyspace, i), [i], cl=ConsistencyLevel.ALL)
                     assert_one(session, "SELECT {}.plus1(n) FROM {}.t WHERE k = {}".format(keyspace, keyspace, i), [11 + i], cl=ConsistencyLevel.ALL)
@@ -2104,11 +2117,101 @@ class DseRollbackMixin(object):
         assert not mismatches, 'digest mismatches: {}'.format(mismatches)
 
 
+class Dse51RollbackMixin(DseRollbackMixin):
+    """
+    DseRollbackMixin for a rollback to DSE 5.1, which writes the commit log segments and hints files of the DSE mode and
+    has legacy secondary indexes but no storage-attached ones.
+    """
+    DSE_SEGMENTS, DSE_HINTS = DseRollbackMixin.MODE_SEGMENTS, DseRollbackMixin.MODE_HINTS
+    INDEX_ON_V = "CREATE INDEX ON ks.t (v)"
+    SCHEMA_CHANGES = [statement.replace("CREATE CUSTOM INDEX t_v ON {ks}.t (v) USING 'StorageAttachedIndex' WITH OPTIONS = {{'case_sensitive': 'false'}}",
+                                        "CREATE INDEX t_v ON {ks}.t (v)") for statement in SCHEMA_CHANGES]
+    REFUSED_SCHEMA_CHANGES = DseRollbackMixin.REFUSED_SCHEMA_CHANGES + [
+        ("CREATE CUSTOM INDEX t_sai ON ddl_mode.t (x) USING 'StorageAttachedIndex'",
+         "doesn't support: table ddl_mode.t index t_sai: index class 'StorageAttachedIndex'"),
+        ("CREATE TABLE ddl_mode.{} (k int PRIMARY KEY)".format('n' * 49),
+         "doesn't support: table ddl_mode.{}: name longer than 48 characters".format('n' * 49)),
+    ]
+    INDEXED_V = 'Value{}'
+
+    # DSE 5.1 has no views of DSE 6's format, storage-attached or DSE Search indexes of DSE 6, tiered storage or the
+    # compaction strategies of DSE 6, and doesn't repair or stream with a node in the DSE mode
+    test_two_key_view_writes_of_killed_nodes = None
+    test_full_repair_while_mixed = None
+    test_zero_copy_streams_from_dse_while_mixed = None
+    test_upgrade_and_rollback_with_dse_compaction_strategies_and_stand_ins = None
+    test_upgrade_and_rollback_with_tiered_storage = None
+    test_upgrade_and_rollback_with_search_index = None
+    test_rollback_with_views = None
+    test_upgrade_with_views = None
+
+    def test_repair_refused_while_mixed(self):
+        """
+        With one node in the DSE mode and two DSE 5.1 nodes, a repair started on the node in the mode, and one started
+        on a DSE 5.1 node, fail. Once the node is back on DSE 5.1, repair succeeds.
+        """
+        self.prepare()
+        node1, node2, node3 = self._start_dse_nodes()
+        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
+        session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
+        session.execute("CREATE TABLE ks.t (k int PRIMARY KEY, v int)")
+        session.cluster.control_connection.wait_for_schema_agreement()
+        session.cluster.shutdown()
+
+        self.upgrade_to_starting_version(nodes=[node1])
+        self.fixture_dtest_setup.ignore_log_patterns = tuple(self.fixture_dtest_setup.ignore_log_patterns) + (
+            "with which this release doesn't repair", 'Got negative replies from endpoints', r'Repair session .* failed',
+            r'Repair .* failed', 'RepairException', 'Session completed with the following error')
+        with pytest.raises(ToolError, match="is a DSE 5.1 node, with which this release doesn't repair"):
+            node1.nodetool('repair -full ks')
+        with pytest.raises(ToolError):
+            node2.nodetool('repair -full ks')
+
+        self.downgrade_to_version(self.test_version_metas[1], partial=True, nodes=(node1,))
+        node2.nodetool('repair -full ks')
+
+    def test_peers_after_rollback_and_topology_change(self):
+        """
+        A node goes back to DSE 5.1, a node leaves the cluster while every node runs DSE 5.1, and the node is upgraded
+        again: it starts with the peers DSE 5.1 left, without the node that left, and reads at ALL through it succeed.
+        """
+        self.prepare()
+        node1, node2, node3 = self._start_dse_nodes()
+        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
+        session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 2}")
+        session.execute("CREATE TABLE ks.t (k int PRIMARY KEY, v int)")
+        session.cluster.control_connection.wait_for_schema_agreement()
+        session.cluster.shutdown()
+
+        self.upgrade_to_starting_version(nodes=[node1])
+        self.downgrade_to_version(self.test_version_metas[1], partial=True, nodes=(node1,))
+        node3.decommission()
+        node3.stop(wait_other_notice=True)
+        self.cluster.remove(node3)
+        session = self.patient_cql_connection(node2, protocol_version=self.protocol_version)
+        for k in range(20):
+            session.execute(SimpleStatement("INSERT INTO ks.t (k, v) VALUES ({}, {})".format(k, k), consistency_level=ConsistencyLevel.ALL))
+        session.cluster.shutdown()
+
+        self.upgrade_to_starting_version(nodes=[node1])
+        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
+        assert_all(session, "SELECT peer FROM system.peers_v2", [[node2.address()]])
+        assert_all(session, "SELECT k, v FROM ks.t", [[k, k] for k in range(20)], cl=ConsistencyLevel.ALL, ignore_order=True)
+        session.cluster.shutdown()
+        status = node1.nodetool('status')[0]
+        assert node3.address() not in status, status
+
+
 def create_downgrade_class(clsname, version_metas, protocol_version, extra_config=None):
     if extra_config is None:
         extra_config = (('partitioner', 'org.apache.cassandra.dht.Murmur3Partitioner'),)
 
-    parent_classes = (TestDowngrade, DseRollbackMixin) if dse_mode_path(version_metas[1], version_metas[0]) else (TestDowngrade,)
+    if not dse_mode_path(version_metas[1], version_metas[0]):
+        parent_classes = (TestDowngrade,)
+    elif version_metas[1].family == DSE_5_1:
+        parent_classes = (TestDowngrade, Dse51RollbackMixin)
+    else:
+        parent_classes = (TestDowngrade, DseRollbackMixin)
 
     print("Creating downgrade test class {} ".format(clsname))
     print("  for C* versions:\n{} ".format(pprint.pformat(version_metas)))
