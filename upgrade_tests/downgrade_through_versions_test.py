@@ -31,7 +31,7 @@ from .dse_procedure import (DSE_6_9_STALE_VERSION_HINT_ERROR, DSE_JVM_OPTIONS, G
                             restart_after_rollback_to_dse_6_9, set_auth_classes, set_dse_internode_ssl,
                             set_dse_location, set_dse_options, set_jvm_options, stop_dse_nodes_for_upgrade,
                             stop_nodes_for_rollback_to_dse, tiered_table_directories, wait_for_dse_hints_delivered,
-                            wait_for_hints_delivered, wait_for_hints_files_gone)
+                            use_dse_51_jdk, wait_for_hints_delivered, wait_for_hints_files_gone)
 from .upgrade_manifest import (build_downgrade_pairs,
                                CC4, CC5, DSE_5_1, DSE_6_9, HCD_1, HCD_2, dse_mode_path,
                                get_cluster_class, upgrade_options)
@@ -187,6 +187,7 @@ class TestDowngrade(Tester):
             target_meta.version, target_meta.java_version))
         cluster = self.cluster
         self.reinit_cluster_for_family(target_meta)
+        use_dse_51_jdk(target_meta)
         cluster.set_install_dir(version=target_meta.version)
         self.install_nodetool_legacy_parsing()
         self.fixture_dtest_setup.reinitialize_cluster_for_different_version()
@@ -2206,7 +2207,13 @@ class Dse51RollbackMixin(DseRollbackMixin):
     DSE_SEGMENTS, DSE_HINTS = DseRollbackMixin.MODE_SEGMENTS, DseRollbackMixin.MODE_HINTS
     INDEX_ON_V = "CREATE INDEX ON ks.t (v)"
     SCHEMA_CHANGES = [statement.replace("CREATE CUSTOM INDEX t_v ON {ks}.t (v) USING 'StorageAttachedIndex' WITH OPTIONS = {{'case_sensitive': 'false'}}",
-                                        "CREATE INDEX t_v ON {ks}.t (v)") for statement in SCHEMA_CHANGES]
+                                        "CREATE INDEX t_v ON {ks}.t (v)") for statement in SCHEMA_CHANGES] + [
+        "CREATE TABLE {ks}.more (k int, c int, s int static, v int, PRIMARY KEY (k, c)) WITH speculative_retry = 'NONE'"
+        " AND compression = {{'enabled': 'false'}} AND compaction = {{'class': 'TimeWindowCompactionStrategy'}}",
+        "ALTER TABLE {ks}.more WITH speculative_retry = 'ALWAYS'",
+        "ALTER TABLE {ks}.more RENAME c TO c2",
+        "ALTER TABLE {ks}.more DROP s",
+    ]
     REFUSED_SCHEMA_CHANGES = DseRollbackMixin.REFUSED_SCHEMA_CHANGES + [
         ("CREATE CUSTOM INDEX t_sai ON ddl_mode.t (x) USING 'StorageAttachedIndex'",
          "doesn't support: table ddl_mode.t index t_sai: index class 'StorageAttachedIndex'"),
@@ -2215,17 +2222,57 @@ class Dse51RollbackMixin(DseRollbackMixin):
     ]
     INDEXED_V = 'Value{}'
 
-    # DSE 5.1 has no views of DSE 6's format, storage-attached or DSE Search indexes of DSE 6, tiered storage or the
-    # compaction strategies of DSE 6, and doesn't repair or stream with a node in the DSE mode
+    # DSE 5.1 doesn't repair or stream with a node in the DSE mode, refuses views keyed on two regular columns, and has
+    # no views of DSE 6's format (test_legacy_view_while_mixed checks its own), storage-attached indexes,
+    # NoopCompactionStrategy or DSE 6's tiered storage and search index options
     test_two_key_view_writes_of_killed_nodes = None
     test_full_repair_while_mixed = None
     test_zero_copy_streams_from_dse_while_mixed = None
     test_upgrade_refused_with_removed_compaction_strategy = None
-    test_upgrade_and_rollback_with_dse_compaction_strategies_and_stand_ins = None
     test_upgrade_and_rollback_with_tiered_storage = None
     test_upgrade_and_rollback_with_search_index = None
     test_rollback_with_views = None
     test_upgrade_with_views = None
+
+    def test_legacy_view_while_mixed(self):
+        """
+        A view DSE 5.1 made keeps the rows its base table gives while a node runs in the DSE mode, through writes on it and
+        on DSE 5.1 nodes that move rows between view partitions and delete them, and after the node goes back to DSE 5.1
+        and compacts the view's sstables it wrote.
+        """
+        self.prepare()
+        node1, node2, node3 = self._start_dse_nodes()
+        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
+        session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
+        session.execute("CREATE TABLE ks.t (k int, c int, v int, a int, PRIMARY KEY (k, c))")
+        session.execute("CREATE MATERIALIZED VIEW ks.t_v AS SELECT * FROM ks.t WHERE k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL "
+                        "PRIMARY KEY (v, k, c)")
+        for k in range(10):
+            session.execute(SimpleStatement("INSERT INTO ks.t (k, c, v, a) VALUES ({}, 0, {}, {})".format(k, k, k), consistency_level=ConsistencyLevel.ALL))
+        session.cluster.control_connection.wait_for_schema_agreement()
+        session.cluster.shutdown()
+
+        self.upgrade_to_starting_version(nodes=[node1])
+        for node, keys in ((node1, range(0, 5)), (node2, range(5, 10))):
+            session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
+            for k in keys:
+                session.execute(SimpleStatement("UPDATE ks.t SET v = {} WHERE k = {} AND c = 0".format(k + 100, k), consistency_level=ConsistencyLevel.ALL))
+                session.execute(SimpleStatement("INSERT INTO ks.t (k, c, v, a) VALUES ({}, 1, {}, {})".format(k, k, k), consistency_level=ConsistencyLevel.ALL))
+            session.execute(SimpleStatement("DELETE FROM ks.t WHERE k = {} AND c = 1".format(keys[0]), consistency_level=ConsistencyLevel.ALL))
+            session.cluster.shutdown()
+        self._assert_legacy_view((node1, node2))
+
+        self.downgrade_to_version(self.test_version_metas[1], partial=True, nodes=(node1,))
+        node1.compact()
+        self._assert_legacy_view((node1, node2, node3))
+
+    def _assert_legacy_view(self, coordinators):
+        for node in coordinators:
+            session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
+            base = sorted(tuple(row) for row in session.execute(SimpleStatement("SELECT k, c, v, a FROM ks.t", consistency_level=ConsistencyLevel.ALL)))
+            view = sorted(tuple(row) for row in session.execute(SimpleStatement("SELECT k, c, v, a FROM ks.t_v", consistency_level=ConsistencyLevel.ALL)))
+            assert len(base) == 18 and view == base, 'through {}: base {}, view {}'.format(node.name, base, view)
+            session.cluster.shutdown()
 
     def _check_auth_while_mixed(self, node1, node2):
         """
