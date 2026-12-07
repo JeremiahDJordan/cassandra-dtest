@@ -253,13 +253,24 @@ def dse_snitch_location(cluster, node):
 def use_dse_51_jdk(meta):
     """
     Makes a JDK that DSE 5.1 runs on the current one when `meta` is DSE 5.1: ccm learns DSE's version by running
-    `bin/dse cassandra -v` with the current JDK, which DSE 5.1 refuses on any but Java 8.
+    `bin/dse cassandra -v` with the current JDK, which DSE 5.1 refuses on any but Java 8. Returns the environment to
+    give `restore_environment` at the end of the test, None if unchanged.
     """
     if meta.family != DSE_5_1 or get_jdk_version_int() in meta.java_versions:
-        return
+        return None
     available = [v for v in get_available_jdk_versions(os.environ) if v in meta.java_versions]
     assert available, 'no JDK of {} among {}'.format(meta.java_versions, get_available_jdk_versions(os.environ))
+    saved = {name: os.environ.get(name) for name in ('JAVA_HOME', 'PATH', 'CASSANDRA_USE_JDK11')}
     update_java_version(jvm_version=available[-1])
+    return saved
+
+
+def restore_environment(saved):
+    for name, value in (saved or {}).items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
 
 
 def set_jvm_options(nodes, *options):
