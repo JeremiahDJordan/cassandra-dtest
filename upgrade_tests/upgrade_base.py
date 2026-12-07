@@ -15,7 +15,7 @@ from cassandra import ConsistencyLevel
 from cassandra.query import SimpleStatement
 
 from .dse_procedure import DSE_JVM_OPTIONS, changes_refused, set_dse_options, set_jvm_options, stop_dse_nodes_for_upgrade
-from .upgrade_manifest import CASSANDRA_4_0, HCD_1, dse_mode_path, get_cluster_class, upgrade_options
+from .upgrade_manifest import CASSANDRA_4_0, DSE_5_1, HCD_1, dse_mode_path, get_cluster_class, upgrade_options
 
 from dtest import Tester, create_ks
 
@@ -266,10 +266,10 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
 
     def truncate(self, session, table):
         """
-        Empties `table` between the passes of a test. While the upgrade from DSE forbids TRUNCATE, the table's partitions
-        are deleted at ALL instead.
+        Empties `table` between the passes of a test. While the upgrade from DSE 6 forbids TRUNCATE, the table's
+        partitions are deleted at ALL instead.
         """
-        if not changes_refused(self.cluster):
+        if self.UPGRADE_PATH.starting_meta.family == DSE_5_1 or not changes_refused(self.cluster):
             session.execute("TRUNCATE " + table)
             return
         keyspace, _, name = table.rpartition('.')

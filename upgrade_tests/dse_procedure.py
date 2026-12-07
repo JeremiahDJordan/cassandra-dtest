@@ -11,7 +11,7 @@ from ccmlib import common
 from ccmlib.dse.dse_cluster import DseCluster
 from ccmlib.dse.dse_node import DseNode
 
-from .upgrade_manifest import DSE_5_1, DSE_6_9, DSE_MODES
+from .upgrade_manifest import DSE_5_1, DSE_6_9
 
 logger = logging.getLogger(__name__)
 
@@ -326,12 +326,12 @@ def _from_dse_marker(node):
 
 def changes_refused(cluster):
     """
-    Whether the upgrade from DSE forbids schema changes and TRUNCATE in the cluster: while a node runs in DSE_6_8 or
-    DSE_6_9, or in UPGRADING after one.
+    Whether the upgrade from DSE 6 forbids schema changes and TRUNCATE in the cluster: while a node runs in DSE_6_8
+    or DSE_6_9, or in UPGRADING after one.
     """
     for node in cluster.nodelist():
         with open(os.path.join(node.get_conf_dir(), common.CASSANDRA_CONF)) as f:
             mode = (yaml.safe_load(f) or {}).get('storage_compatibility_mode')
-        if mode in DSE_MODES or (mode == 'UPGRADING' and os.path.exists(_from_dse_marker(node))):
+        if mode in ('DSE_6_8', 'DSE_6_9') or (mode == 'UPGRADING' and os.path.exists(_from_dse_marker(node))):
             return True
     return False
