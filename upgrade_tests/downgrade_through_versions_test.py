@@ -17,15 +17,17 @@ from contextlib import contextmanager
 from multiprocessing import Process, Queue
 
 from cassandra import AuthenticationFailed, ConsistencyLevel, InvalidRequest, Unauthorized, WriteFailure, WriteTimeout
-from cassandra.cluster import NoHostAvailable
+from cassandra.cluster import EXEC_PROFILE_GRAPH_DEFAULT, EXEC_PROFILE_GRAPH_SYSTEM_DEFAULT, Cluster, GraphExecutionProfile, NoHostAvailable
+from cassandra.graph import GraphOptions
+from cassandra.policies import WhiteListRoundRobinPolicy
 from cassandra.query import BatchStatement, BatchType, SimpleStatement
 from ccmlib.node import NodeError, ToolError
 
 from dtest import Runner, Tester, mk_bman_path
 from tools.assertions import assert_all, assert_invalid, assert_none, assert_not_running, assert_one
 from tools.misc import generate_ssl_stores
-from .dse_procedure import (DSE_6_9_STALE_VERSION_HINT_ERROR, DSE_JVM_OPTIONS, assert_no_transaction_logs,
-                            dse_snitch_location, mark_from_dse, prepare_files_for_rollback_to_dse, repair_after_upgrade,
+from .dse_procedure import (DSE_6_9_STALE_VERSION_HINT_ERROR, DSE_JVM_OPTIONS, GOSSIPING_PROPERTY_FILE_SNITCH,
+                            assert_no_transaction_logs, dse_snitch_location, mark_from_dse, prepare_files_for_rollback_to_dse, repair_after_upgrade,
                             restart_after_rollback_to_dse_6_9, set_auth_classes, set_dse_internode_ssl,
                             set_dse_location, set_dse_nodesync, set_jvm_options, stop_dse_nodes_for_upgrade,
                             stop_nodes_for_rollback_to_dse, tiered_table_directories, wait_for_dse_hints_delivered,
@@ -55,6 +57,7 @@ DSE_ROLLBACK_OPTIONS_TO_PRUNE = [
     'endpoint_snitch',
     'server_encryption_options',
     'tiered_storage_options',
+    'dse_table_features_enabled',
 ]
 
 
@@ -402,8 +405,9 @@ class TestDowngrade(Tester):
             self.install_legacy_parsing(node)
             node.set_configuration_options(upgrade_options(target_meta, starting_meta))
             if from_dse:
+                # the DSE mode listens on ssl_storage_port without the legacy option, which DSE 6.9's configuration sets
                 if internode_ssl:
-                    node.set_configuration_options({'server_encryption_options': {'enabled': True, 'enable_legacy_ssl_storage_port': True}})
+                    node.set_configuration_options({'server_encryption_options': {'enabled': True, 'enable_legacy_ssl_storage_port': False}})
                 set_dse_location(node, self.dse_location)
                 set_auth_classes(self.cluster, node)
             if start:
@@ -823,7 +827,8 @@ class DseRollbackMixin(object):
         that are in sync consistent and streams nothing, and streams the rows and counter updates that only some replicas
         took both ways, after which a repair finds them consistent. A repair a DSE node starts doesn't delay writes at ALL
         that it coordinates, and one of a keyspace whose tables all have NodeSync on, which DSE leaves out, succeeds. The
-        node in the DSE mode refuses an incremental repair, also one that a DSE node starts.
+        node in the DSE mode refuses an incremental repair, also one that a DSE node starts, and then drains without
+        waiting on the DSE nodes.
         """
         self.prepare()
         node1, node2, node3 = self._start_dse_nodes()
@@ -871,6 +876,12 @@ class DseRollbackMixin(object):
         assert_all(session, "SELECT k, v FROM ks.t", [[k, k] for k in range(30)], cl=ConsistencyLevel.ALL, ignore_order=True)
         assert_all(session, "SELECT k, n FROM ks.n", [[k, n] for k, n in counters.items()], cl=ConsistencyLevel.ALL, ignore_order=True)
         session.cluster.shutdown()
+
+        mark = node1.mark_log()
+        start = time.time()
+        node1.drain()
+        assert time.time() - start < 30, 'drain took {:.0f} s'.format(time.time() - start)
+        assert not node1.grep_log('Messaging service timed out', from_mark=mark)
 
     @pytest.mark.timeout(3600)
     def test_zero_copy_streams_from_dse_while_mixed(self):
@@ -1052,15 +1063,16 @@ class DseRollbackMixin(object):
     def test_upgrade_and_rollback_with_dse_compaction_strategies_and_stand_ins(self):
         """
         A node with tables on DateTieredCompactionStrategy and MemoryOnlyStrategy, a SASI index, a ConfigOnlyIndex and
-        DSE Search's SolrAugmentationTrigger starts in the DSE mode, takes writes to each table and compacts them,
-        and refuses a query that needs the SASI index. Back on DSE, the node has every table's rows on its own.
+        DSE Search's SolrAugmentationTrigger doesn't start in the DSE mode without dse_table_features_enabled. With it, the
+        node starts, takes writes to each table and compacts them, and refuses a query that needs the SASI index. Back on
+        DSE, the node has every table's rows on its own.
         """
         self.prepare()
         target_meta = self.test_version_metas[1]
         node1, node2, node3 = self._start_dse_nodes()
         tables = ('dtcs', 'mos', 'sasi', 'config', 'trig')
         # DSE 6.9 keeps a SASI index without maintaining it
-        self.fixture_dtest_setup.ignore_log_patterns = ('SASI index ks.sasi_v is not supported anymore',)
+        self.fixture_dtest_setup.ignore_log_patterns = ('SASI index ks.sasi_v is not supported anymore', 'without dse_table_features_enabled')
 
         session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
         session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
@@ -1077,7 +1089,10 @@ class DseRollbackMixin(object):
         session.cluster.control_connection.wait_for_schema_agreement()
         session.cluster.shutdown()
 
-        self.upgrade_to_starting_version(nodes=[node1])
+        self.upgrade_to_starting_version(nodes=[node1], start=False)
+        self._assert_start_refused(node1, "SASI index ks.sasi_v without dse_table_features_enabled: true")
+        node1.set_configuration_options({'dse_table_features_enabled': True})
+        node1.start(wait_other_notice=400, wait_for_binary_proto=True)
         node1.nodetool('disableautocompaction ks dtcs mos')
         session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
         for keys in (range(10, 15), range(15, 20)):
@@ -1144,7 +1159,7 @@ class DseRollbackMixin(object):
         self._assert_tier_files(node1, 'ks', now, 'on DSE')
 
         self.upgrade_to_starting_version(nodes=[node1], start=False)
-        node1.set_configuration_options({'tiered_storage_options': tiered_storage_options[node1.name]})
+        node1.set_configuration_options({'tiered_storage_options': tiered_storage_options[node1.name], 'dse_table_features_enabled': True})
         node1.start(wait_other_notice=400, wait_for_binary_proto=True)
         self._assert_alone_tiered_rows(node1, node2, node3, range(20))
         session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
@@ -1273,6 +1288,203 @@ class DseRollbackMixin(object):
         assert_one(session, "SELECT k FROM ks.t WHERE solr_query = 'v:c11'", [11], cl=ConsistencyLevel.ONE)
         session.cluster.shutdown()
 
+    def test_operations_refused_in_dse_mode(self):
+        """
+        A node in the DSE mode refuses decommission, move, removenode, rebuild, resetlocalschema and sstableloader
+        streams, imports the sstables of a DSE node, and a new node in the DSE mode doesn't bootstrap or replace a node.
+        """
+        self.prepare()
+        mode = upgrade_options(self.test_version_metas[1], self.test_version_metas[0])['storage_compatibility_mode']
+        node1, node2, node3 = self._start_dse_nodes()
+        self.fixture_dtest_setup.ignore_log_patterns = ("isn't available in storage_compatibility_mode",)
+
+        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
+        session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
+        session.execute("CREATE TABLE ks.t (k int PRIMARY KEY, v int)")
+        self._write_tables(session, ('t',), range(10))
+        session.cluster.shutdown()
+        # the sstables of a DSE node, of rows the table no longer has
+        node2.flush()
+        exported = os.path.join(node2.get_path(), 'exported', 'ks', 't')
+        os.makedirs(exported)
+        for data in node2.get_sstables('ks', 't'):
+            for component in glob.glob(data[:-len('Data.db')] + '*'):
+                shutil.copy(component, exported)
+        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
+        session.execute("TRUNCATE ks.t")
+        session.cluster.shutdown()
+
+        self.upgrade_to_starting_version(nodes=[node1])
+        host_id3 = self._host_id(node3)
+        for command, operation in (('decommission', 'Decommission'), ('move 0', 'Move'), ('removenode ' + host_id3, 'Removing a node'),
+                                   ('rebuild', 'Rebuild'), ('resetlocalschema', 'Resetting the local schema')):
+            with pytest.raises(ToolError, match="{} isn't available in storage_compatibility_mode {}".format(operation, mode)):
+                node1.nodetool(command)
+
+        mark = node1.mark_log()
+        with pytest.raises(ToolError):
+            node1.bulkload(['-v', '-i', '{},{}'.format(node2.address(), node3.address()), exported])
+        node1.watch_log_for(re.escape("Loading sstables (sstableloader) from") + ".*isn't available in storage_compatibility_mode " + mode,
+                            from_mark=mark, timeout=60)
+
+        node4 = self._new_node_in_dse_mode(node1, 'node4', '127.0.0.4')
+        self._assert_start_refused(node4, "Bootstrap isn't available in storage_compatibility_mode " + mode)
+
+        node2.stop(wait_other_notice=True)
+        node3.stop(wait_other_notice=True)
+        node1.nodetool('import ks t ' + exported)
+        self._assert_rows_at_one(node1, [[k, k] for k in range(10)])
+
+        node5 = self._new_node_in_dse_mode(node1, 'node5', '127.0.0.5')
+        self._assert_start_refused(node5, "Replacing a node isn't available in storage_compatibility_mode " + mode,
+                                   jvm_args=['-Dcassandra.replace_address_first_boot=' + node3.address()])
+
+    def test_upgrade_refused_from_another_dse_release(self):
+        """
+        A node doesn't start in the DSE mode of another DSE release than the one it ran, and starts in its release's
+        mode.
+        """
+        self.prepare()
+        mode = upgrade_options(self.test_version_metas[1], self.test_version_metas[0])['storage_compatibility_mode']
+        other = 'DSE_6_8' if mode == 'DSE_6_9' else 'DSE_6_9'
+        node1, node2, node3 = self._start_dse_nodes()
+        self.fixture_dtest_setup.ignore_log_patterns = ("doesn't start, as DSE's node files show",)
+
+        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
+        session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
+        session.execute("CREATE TABLE ks.t (k int PRIMARY KEY, v int)")
+        self._write_tables(session, ('t',), range(10))
+        session.cluster.shutdown()
+
+        self.upgrade_to_starting_version(nodes=[node1], start=False)
+        node1.set_configuration_options({'storage_compatibility_mode': other})
+        self._assert_start_refused(node1, "storage_compatibility_mode {} doesn't start, as DSE's node files show that this node ran DSE {}"
+                                          .format(other, mode[4:].replace('_', '.')))
+        node1.set_configuration_options({'storage_compatibility_mode': mode})
+        node1.start(wait_other_notice=400, wait_for_binary_proto=True)
+        node2.stop(wait_other_notice=True)
+        node3.stop(wait_other_notice=True)
+        self._assert_rows_at_one(node1, [[k, k] for k in range(10)])
+
+    @pytest.mark.timeout(3000)
+    def test_upgrade_and_rollback_with_graph_analytics_dsefs_and_advanced_replication(self):
+        """
+        While a DSE node runs Graph and Analytics, a node doesn't start in the DSE mode and names that node. Once they,
+        DSEFS and Advanced Replication are off on every DSE node, a node starts in the mode with the keyspaces they left,
+        among them those of a Core and a classic graph, and reads every table of these keyspaces. Back on DSE, with Graph
+        on again, both graphs answer.
+        """
+        self.prepare()
+        target_meta = self.test_version_metas[1]
+        mode = upgrade_options(target_meta, self.test_version_metas[0])['storage_compatibility_mode']
+        # DSE 6.8 runs Graph and Analytics only on Java 8
+        start_args = {} if target_meta.family == DSE_6_9 else {'jvm_version': 8}
+        cluster = self.cluster
+        # DSE's own snitch names a node's data center after its workloads
+        cluster.set_configuration_options({'endpoint_snitch': GOSSIPING_PROPERTY_FILE_SNITCH})
+        cluster.populate(3)
+        node1, node2, node3 = cluster.nodelist()
+        set_jvm_options(cluster.nodelist(), *DSE_JVM_OPTIONS)
+        node2.set_workloads(['graph', 'spark', 'dsefs'])
+        # Advanced Replication runs only with CDC on
+        node2.set_configuration_options({'cdc_enabled': True})
+        node2.set_dse_configuration_options({'advanced_replication_options': {'enabled': True,
+                                                                              'advanced_replication_directory': os.path.join(node2.get_path(), 'advrep')}})
+        for node in cluster.nodelist():
+            node.start(use_jna=True, wait_for_binary_proto=True, **(start_args if node is node2 else {}))
+        node2.watch_log_for('DSE startup complete', timeout=300)
+        self.dse_location = dse_snitch_location(cluster, node1)
+        # Analytics polls its leases, and its worker its master, on node2 while the other nodes restart
+        self.fixture_dtest_setup.ignore_log_patterns = ("doesn't start, as DSE's node files show", 'Exception while polling lease',
+                                                        'Connection to master failed')
+
+        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
+        keyspaces = {row.keyspace_name for row in session.execute("SELECT keyspace_name FROM system_schema.keyspaces")}
+        session.cluster.shutdown()
+        logger.info('Keyspaces before the graphs: {}'.format(sorted(keyspaces)))
+        self._create_graphs(node2)
+        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
+        feature_keyspaces = {row.keyspace_name for row in session.execute("SELECT keyspace_name FROM system_schema.keyspaces")} - keyspaces
+        tables = [(row.keyspace_name, row.table_name) for row in session.execute("SELECT keyspace_name, table_name FROM system_schema.tables")
+                  if row.keyspace_name in feature_keyspaces]
+        session.cluster.shutdown()
+        logger.info('Keyspaces of DSE features: {}, tables: {}'.format(feature_keyspaces, tables))
+        assert {'classic', 'classic_system', 'core'} <= feature_keyspaces
+
+        self.upgrade_to_starting_version(nodes=[node1], start=False)
+        self._assert_start_refused(node1, "storage_compatibility_mode {} doesn't start, as DSE's node files show that node {} (host id {}) runs the workloads"
+                                          .format(mode, node2.address(), self._host_id(node2)))
+        self.downgrade_to_version(target_meta, partial=True, nodes=(node1,), killed=True)
+
+        node2.stop(wait_other_notice=True)
+        node2.set_workloads([])
+        node2.set_dse_configuration_options({'dsefs_options': {'enabled': False}, 'advanced_replication_options': {'enabled': False}})
+        node2.start(wait_other_notice=True, wait_for_binary_proto=True, **start_args)
+
+        self.upgrade_to_starting_version(nodes=[node1])
+        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
+        assert feature_keyspaces <= {row.keyspace_name for row in session.execute("SELECT keyspace_name FROM system_schema.keyspaces")}
+        for keyspace, table in tables:
+            session.execute(SimpleStatement('SELECT * FROM "{}"."{}" LIMIT 10'.format(keyspace, table), consistency_level=ConsistencyLevel.ONE))
+        assert_all(session, "SELECT name FROM core.person", [['p{}'.format(i)] for i in range(5)], cl=ConsistencyLevel.ALL, ignore_order=True)
+        session.cluster.shutdown()
+
+        self.downgrade_to_version(target_meta, partial=True, nodes=(node1,))
+        node2.stop(wait_other_notice=True)
+        node2.set_workloads(['graph'])
+        mark = node2.mark_log()
+        node2.start(wait_other_notice=True, wait_for_binary_proto=True, **start_args)
+        node2.watch_log_for('DSE startup complete', from_mark=mark, timeout=300)
+        self._assert_graphs(node2)
+
+    # DSE Graph takes a replication factor up to the number of nodes it counts as available, which can be 1
+    GRAPH_REPLICATION = "{'class': 'SimpleStrategy', 'replication_factor': 1}"
+
+    @staticmethod
+    def _host_id(node):
+        return re.search(r'^ID\s*:\s*(\S+)', node.nodetool('info')[0], re.M).group(1)
+
+    def _graph_session(self, node, graph):
+        # only the node runs Graph
+        only_node = WhiteListRoundRobinPolicy([node.address()])
+        profiles = {EXEC_PROFILE_GRAPH_DEFAULT: GraphExecutionProfile(graph_options=GraphOptions(graph_name=graph), load_balancing_policy=only_node,
+                                                                      request_timeout=300),
+                    EXEC_PROFILE_GRAPH_SYSTEM_DEFAULT: GraphExecutionProfile(load_balancing_policy=only_node, request_timeout=300)}
+        cluster = Cluster([node.address()], execution_profiles=profiles, connect_timeout=60, control_connection_timeout=60)
+        session = cluster.connect()
+        # a new driver can still be connecting to a node that just started, and until then refuses requests to it
+        deadline = time.time() + 120
+        while not any(host.address == node.address() and host.is_up for host in session.get_pool_state()):
+            assert time.time() < deadline, 'the driver has no connection to {}'.format(node.name)
+            time.sleep(1)
+        return session
+
+    def _create_graphs(self, node):
+        """
+        Creates, through a DSE node running Graph, a classic graph and a Core graph, each with five vertices.
+        """
+        session = self._graph_session(node, 'classic')
+        session.execute_graph('system.graph("classic").replication("{0}").systemReplication("{0}").engine(Classic).create()'
+                              .format(self.GRAPH_REPLICATION), execution_profile=EXEC_PROFILE_GRAPH_SYSTEM_DEFAULT)
+        session.execute_graph("schema.config().option('graph.schema_mode').set('Development')")
+        for i in range(5):
+            session.execute_graph("g.addV('person').property('name', 'p{}')".format(i))
+        session.cluster.shutdown()
+
+        session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
+        session.execute("CREATE KEYSPACE core WITH replication = {} AND graph_engine = 'Core'".format(self.GRAPH_REPLICATION))
+        session.execute("CREATE TABLE core.person (name text PRIMARY KEY) WITH VERTEX LABEL person")
+        for i in range(5):
+            session.execute(SimpleStatement("INSERT INTO core.person (name) VALUES ('p{}')".format(i), consistency_level=ConsistencyLevel.ALL))
+        session.cluster.shutdown()
+
+    def _assert_graphs(self, node):
+        for graph in ('classic', 'core'):
+            session = self._graph_session(node, graph)
+            count = session.execute_graph("g.V().hasLabel('person').count()").one()
+            assert getattr(count, 'value', count) == 5, graph
+            session.cluster.shutdown()
+
     def _start_dse_nodes(self):
         """
         Starts three DSE nodes with DSE's JVM options, and returns them.
@@ -1283,6 +1495,33 @@ class DseRollbackMixin(object):
         [node.start(use_jna=True, wait_for_binary_proto=True) for node in cluster.nodelist()]
         self.dse_location = dse_snitch_location(cluster, cluster.nodelist()[0])
         return cluster.nodelist()
+
+    def _new_node_in_dse_mode(self, seed, name, address):
+        """
+        A node of the version the cluster is rolled back from, in the DSE mode, which bootstraps from `seed`.
+        """
+        starting_meta, target_meta = self.test_version_metas
+        node = self.cluster.create_node(name, True, None, (address, 7000), str(7000 + 100 * int(name[4:])), '0', None,
+                                        save=False, binary_interface=(address, 9042))
+        node.set_install_dir(version=starting_meta.version)
+        self.cluster.add(node, False)
+        self.install_legacy_parsing(node)
+        node.set_configuration_options(upgrade_options(target_meta, starting_meta))
+        node.set_configuration_options({'seed_provider': [{'class_name': 'org.apache.cassandra.locator.SimpleSeedProvider',
+                                                           'parameters': [{'seeds': seed.address()}]}]})
+        set_dse_location(node, self.dse_location)
+        set_auth_classes(self.cluster, node)
+        return node
+
+    def _assert_start_refused(self, node, refusal, jvm_args=None):
+        mark = node.mark_log()
+        try:
+            node.start(wait_other_notice=False, wait_for_binary_proto=False, jvm_args=jvm_args or [])
+        except NodeError:
+            # the node can exit before ccm sees it running
+            pass
+        node.watch_log_for(re.escape(refusal), from_mark=mark, timeout=300)
+        assert_not_running(node)
 
     def _write_tables(self, session, tables, keys):
         for table in tables:
