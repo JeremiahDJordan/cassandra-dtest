@@ -46,6 +46,8 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
         fixture_dtest_setup.ignore_log_patterns = fixture_dtest_setup.ignore_log_patterns + [
             r'RejectedExecutionException.*ThreadPoolExecutor has shut down',  # see  CASSANDRA-12364
             r'Collectd is only supported on Linux',
+            # DSE 5.1 at its start
+            r'The following nodes seems to be down',
         ]
 
     @pytest.fixture(autouse=True)
