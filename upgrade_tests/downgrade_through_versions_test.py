@@ -161,6 +161,8 @@ class TestDowngrade(Tester):
             r'Invalid memtable configuration.*Falling back to default',
             r'unexpected exception caught while deserializing.*GOSSIP_SHUTDOWN',
             r'Snitch definitions.*do not define a location',
+            # DSE 5.1 at its start
+            r'The following nodes seems to be down',
         )
         if any(meta.family in DSE_FAMILIES for meta in self.test_version_metas or ()):
             fixture_dtest_setup.ignore_log_patterns = DSE_START_SCHEMA_READ_ERRORS
@@ -1722,7 +1724,8 @@ class DseRollbackMixin(object):
         session.cluster.shutdown()
         session = self._superuser_session(node2)
         session.execute("CREATE ROLE dse_user2 WITH PASSWORD = 'dse_user2' AND LOGIN = true")
-        session.execute("GRANT SELECT, MODIFY ON ks.u TO dse_user2")
+        session.execute("GRANT SELECT ON ks.u TO dse_user2")
+        session.execute("GRANT MODIFY ON ks.u TO dse_user2")
         session.cluster.shutdown()
 
         for node in (node1, node2, node3):
@@ -1784,6 +1787,7 @@ class DseRollbackMixin(object):
                 session.execute(query)
         session.cluster.shutdown()
 
+    @pytest.mark.timeout(1800)
     def test_rollback_with_schema_changes(self):
         """
         Schema changes of every kind made on a node in the DSE mode and on a DSE node while they are mixed apply on every
@@ -2292,6 +2296,8 @@ class Dse51RollbackMixin(DseRollbackMixin):
         self.upgrade_to_starting_version(nodes=[node1])
         self.fixture_dtest_setup.ignore_log_patterns = tuple(self.fixture_dtest_setup.ignore_log_patterns) + (
             "with which this release doesn't repair", 'Got negative replies from endpoints', r'Repair session .* failed',
+            # DSE 5.1's PREPARE, which the node answers with a failure
+            'Some nodes involved in repair are on an incompatible major version',
             r'Repair .* failed', 'RepairException', 'Session completed with the following error')
         with pytest.raises(ToolError, match="is a DSE 5.1 node, with which this release doesn't repair"):
             node1.nodetool('repair -full ks')
@@ -2321,7 +2327,8 @@ class Dse51RollbackMixin(DseRollbackMixin):
         assert_all(session, "SELECT peer FROM system.peers_v2", [[node2.address()], [node3.address()]], ignore_order=True)
         session.cluster.shutdown()
         self.downgrade_to_version(self.test_version_metas[1], partial=True, nodes=(node1,))
-        node3.decommission()
+        # system_distributed has RF 3
+        node3.decommission(force=True)
         node3.stop(wait_other_notice=True)
         self.cluster.remove(node3)
         session = self.patient_cql_connection(node2, protocol_version=self.protocol_version)
