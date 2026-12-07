@@ -29,7 +29,7 @@ from tools.misc import generate_ssl_stores
 from .dse_procedure import (DSE_6_9_STALE_VERSION_HINT_ERROR, DSE_JVM_OPTIONS, GOSSIPING_PROPERTY_FILE_SNITCH,
                             assert_no_transaction_logs, dse_snitch_location, prepare_files_for_rollback_to_dse, repair_after_upgrade,
                             restart_after_rollback_to_dse_6_9, set_auth_classes, set_dse_internode_ssl,
-                            set_dse_location, set_dse_nodesync, set_jvm_options, stop_dse_nodes_for_upgrade,
+                            set_dse_location, set_dse_options, set_jvm_options, stop_dse_nodes_for_upgrade,
                             stop_nodes_for_rollback_to_dse, tiered_table_directories, wait_for_dse_hints_delivered,
                             wait_for_hints_delivered, wait_for_hints_files_gone)
 from .upgrade_manifest import (build_downgrade_pairs,
@@ -167,7 +167,7 @@ class TestDowngrade(Tester):
             self.cluster.__class__ = meta_family_class
             self.cluster._cassandra_version = self.cluster.dse_username = self.cluster.dse_password = self.cluster.opscenter = None
             if self.is_dse_mode_path():
-                set_dse_nodesync(self.cluster)
+                set_dse_options(self.cluster, self.test_version_metas[1].family)
             return True
         return False
 

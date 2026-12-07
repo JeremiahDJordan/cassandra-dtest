@@ -22,7 +22,7 @@ from cassandra.query import SimpleStatement
 from dtest import Tester, needs_cms_initialize
 from tools.misc import generate_ssl_stores, new_node
 from .dse_procedure import (DSE_JVM_OPTIONS, dse_snitch_location, repair_after_upgrade, set_dse_internode_ssl,
-                            set_dse_location, set_dse_nodesync, set_jvm_options, stop_dse_nodes_for_upgrade)
+                            set_dse_location, set_dse_options, set_jvm_options, stop_dse_nodes_for_upgrade)
 from .upgrade_manifest import (build_upgrade_pairs, jdk_compatible_steps,
                                current_4_0_x, current_4_1_x, current_5_0_x,
                                indev_trunk,
@@ -386,7 +386,7 @@ class TestUpgrade(Tester):
             self.cluster.__class__ = meta_family_class
             self.cluster._cassandra_version = self.cluster.dse_username = self.cluster.dse_password = self.cluster.opscenter = None
             if self.is_dse_mode_path():
-                set_dse_nodesync(self.cluster)
+                set_dse_options(self.cluster, self.test_version_metas[0].family)
             return True
         return False
 
