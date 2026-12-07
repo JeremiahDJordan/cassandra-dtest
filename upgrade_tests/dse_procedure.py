@@ -321,16 +321,19 @@ def set_dse_internode_ssl(cluster, meta):
     cluster._update_config()
 
 
-def set_dse_nodesync(cluster, family):
+def set_dse_options(cluster, family):
     """
-    Turns DSE's NodeSync service off while the cluster is a DSE cluster of `family`, as the upgrade procedure does: it
-    sends DSE's own messages to the other nodes. DSE 5.1 has no NodeSync and converged core 5.0 doesn't take the option.
-    Called on a change of the cluster's class, before its install is set, so the option isn't persisted here.
+    Sets the options the upgrade procedure gives DSE nodes of `family` while the cluster is a DSE cluster: DSE 6's
+    NodeSync service off, as it sends DSE's own messages to the other nodes, and DSE 5.1's Thrift server off. Converged
+    core takes neither option. Called on a change of the cluster's class, before its install is set, so the options
+    aren't persisted here.
     """
-    if isinstance(cluster, DseCluster) and family != DSE_5_1:
-        cluster._config_options['nodesync'] = {'enabled': False}
+    if isinstance(cluster, DseCluster):
+        option, value = ('start_rpc', False) if family == DSE_5_1 else ('nodesync', {'enabled': False})
+        cluster._config_options[option] = value
     else:
         cluster._config_options.pop('nodesync', None)
+        cluster._config_options.pop('start_rpc', None)
 
 
 def dse_to_cc4_ignore_log_patterns(metas):

@@ -23,7 +23,7 @@ from dtest import Tester, needs_cms_initialize
 from tools.misc import generate_ssl_stores, new_node
 from .dse_procedure import (DSE_JVM_OPTIONS, DSE_START_SCHEMA_READ_ERRORS, dse_snitch_location,
                             dse_to_cc4_ignore_log_patterns, repair_after_upgrade, restore_environment,
-                            set_dse_internode_ssl, set_dse_location, set_dse_nodesync, set_jvm_options,
+                            set_dse_internode_ssl, set_dse_location, set_dse_options, set_jvm_options,
                             stop_dse_nodes_for_upgrade, use_dse_51_jdk)
 from .upgrade_manifest import (build_upgrade_pairs, jdk_compatible_steps,
                                current_4_0_x, current_4_1_x, current_5_0_x,
@@ -396,7 +396,7 @@ class TestUpgrade(Tester):
             logger.info("changing cluster type to {} (from {} bc {})".format(meta_family_class, self.cluster.__class__, meta))
             self.cluster.__class__ = meta_family_class
             self.cluster._cassandra_version = self.cluster.dse_username = self.cluster.dse_password = self.cluster.opscenter = None
-            set_dse_nodesync(self.cluster, meta.family)
+            set_dse_options(self.cluster, meta.family)
             return True
         return False
 
