@@ -55,7 +55,7 @@ DSE_6_9_RE = re.compile(r'^4\.0\.0\.69\d+$')
 
 
 DSE_FAMILIES = (DSE_5_1, DSE_6_8, DSE_6_9)
-DSE_MODES = ('DSE_6_8', 'DSE_6_9')
+DSE_MODES = ('DSE_6_8', 'DSE_6_9', 'DSE_5_1')
 
 
 RUN_STATIC_UPGRADE_MATRIX = os.environ.get('RUN_STATIC_UPGRADE_MATRIX', '').lower() in ('yes', 'true')
@@ -74,7 +74,8 @@ def upgrade_options(starting_meta, meta):
     The configuration options of a node on `meta` in a cluster that started on `starting_meta`. Converged core 5.0 runs
     in the storage_compatibility_mode of the upgrade path until every node runs it: CASSANDRA_4 from Apache Cassandra
     4.0 and 4.1, CASSANDRA_5 from Apache Cassandra 5.0, HCD_1 from converged core 4.0 and HCD 1, without HCD's
-    guardrails options, which 5.0 doesn't take, and DSE_6_8 or DSE_6_9 from DSE 6.8 or 6.9, with DSE's Paxos variant.
+    guardrails options, which 5.0 doesn't take, and DSE_6_8, DSE_6_9 or DSE_5_1 from DSE 6.8, 6.9 or 5.1, with DSE's
+    Paxos variant, and from DSE 5.1 with big sstables, the only format it reads.
     """
     if meta.family != CC5:
         return {}
@@ -88,13 +89,15 @@ def upgrade_options(starting_meta, meta):
         return {'storage_compatibility_mode': 'DSE_6_8', 'paxos_variant': 'v1'}
     if starting_meta.family == DSE_6_9:
         return {'storage_compatibility_mode': 'DSE_6_9', 'paxos_variant': 'v1'}
+    if starting_meta.family == DSE_5_1:
+        return {'storage_compatibility_mode': 'DSE_5_1', 'paxos_variant': 'v1', 'sstable': {'selected_format': 'big'}}
     return {}
 
 
 def dse_mode_path(starting_meta, meta):
     """
-    Whether a cluster that started on `starting_meta` runs `meta` in a DSE compatibility mode: the upgrade from DSE 6.8
-    or 6.9 to converged core 5.0.
+    Whether a cluster that started on `starting_meta` runs `meta` in a DSE compatibility mode: the upgrade from DSE 6.8,
+    6.9 or 5.1 to converged core 5.0.
     """
     return upgrade_options(starting_meta, meta).get('storage_compatibility_mode') in DSE_MODES
 
@@ -307,7 +310,7 @@ MANIFEST = {
     current_hcd_1: [indev_cc5],
 
     #indev_dse_5_1: [indev_cc4], # FIXME HCD-149
-    current_dse_5_1: [indev_cc4],
+    current_dse_5_1: [indev_cc4, indev_cc5],
     #indev_dse_6_8: [indev_cc4, indev_cc5], # FIXME HCD-149
     current_dse_6_8: [indev_cc4, indev_cc5],
     #indev_dse_6_9: [indev_cc4, indev_cc5], # FIXME HCD-149
@@ -322,7 +325,7 @@ MANIFEST = {
 # DOWNGRADE_MANIFEST maps a VersionMeta to a list of VersionMeta's representing supported downgrades.
 # Used for testing that a cluster can be downgraded from a newer version to an older one while preserving data.
 DOWNGRADE_MANIFEST = {
-    indev_cc5: [indev_cc4, current_dse_6_8, current_dse_6_9],
+    indev_cc5: [indev_cc4, current_dse_6_8, current_dse_6_9, current_dse_5_1],
 }
 
 def _have_common_proto(origin_meta, destination_meta):
