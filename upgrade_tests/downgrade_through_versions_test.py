@@ -2236,12 +2236,11 @@ class Dse51RollbackMixin(DseRollbackMixin):
 
     # DSE 5.1 doesn't repair or stream with a node in the DSE mode, refuses views keyed on two regular columns, and has
     # no views of DSE 6's format (test_legacy_view_while_mixed checks its own), storage-attached indexes,
-    # NoopCompactionStrategy or DSE 6's tiered storage and search index options
+    # NoopCompactionStrategy or DSE 6's search index options
     test_two_key_view_writes_of_killed_nodes = None
     test_full_repair_while_mixed = None
     test_zero_copy_streams_from_dse_while_mixed = None
     test_upgrade_refused_with_removed_compaction_strategy = None
-    test_upgrade_and_rollback_with_tiered_storage = None
     test_upgrade_and_rollback_with_search_index = None
     test_rollback_with_views = None
     test_upgrade_with_views = None
@@ -2250,7 +2249,7 @@ class Dse51RollbackMixin(DseRollbackMixin):
         """
         A view DSE 5.1 made keeps the rows its base table gives while a node runs in the DSE mode, through writes on it and
         on DSE 5.1 nodes that move rows between view partitions and delete them, and after the node goes back to DSE 5.1
-        and compacts the view's sstables it wrote.
+        and compacts the view's sstables it wrote, on its own.
         """
         self.prepare()
         node1, node2, node3 = self._start_dse_nodes()
@@ -2263,6 +2262,9 @@ class Dse51RollbackMixin(DseRollbackMixin):
             session.execute(SimpleStatement("INSERT INTO ks.t (k, c, v, a) VALUES ({}, 0, {}, {})".format(k, k, k), consistency_level=ConsistencyLevel.ALL))
         session.cluster.control_connection.wait_for_schema_agreement()
         session.cluster.shutdown()
+        # a node in the DSE mode doesn't start while a view isn't built
+        for node in (node1, node2, node3):
+            self._wait_for_view_built(node)
 
         self.upgrade_to_starting_version(nodes=[node1])
         for node, keys in ((node1, range(0, 5)), (node2, range(5, 10))):
@@ -2277,12 +2279,23 @@ class Dse51RollbackMixin(DseRollbackMixin):
         self.downgrade_to_version(self.test_version_metas[1], partial=True, nodes=(node1,))
         node1.compact()
         self._assert_legacy_view((node1, node2, node3))
+        node2.stop(wait_other_notice=True)
+        node3.stop(wait_other_notice=True)
+        self._assert_legacy_view((node1,), cl=ConsistencyLevel.ONE)
 
-    def _assert_legacy_view(self, coordinators):
+    def _wait_for_view_built(self, node, timeout=60):
+        session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
+        deadline = time.time() + timeout
+        while not list(session.execute("SELECT view_name FROM system.built_views WHERE keyspace_name = 'ks' AND view_name = 't_v'")):
+            assert time.time() < deadline, 'ks.t_v not built on {} after {} s'.format(node.name, timeout)
+            time.sleep(1)
+        session.cluster.shutdown()
+
+    def _assert_legacy_view(self, coordinators, cl=ConsistencyLevel.ALL):
         for node in coordinators:
             session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
-            base = sorted(tuple(row) for row in session.execute(SimpleStatement("SELECT k, c, v, a FROM ks.t", consistency_level=ConsistencyLevel.ALL)))
-            view = sorted(tuple(row) for row in session.execute(SimpleStatement("SELECT k, c, v, a FROM ks.t_v", consistency_level=ConsistencyLevel.ALL)))
+            base = sorted(tuple(row) for row in session.execute(SimpleStatement("SELECT k, c, v, a FROM ks.t", consistency_level=cl)))
+            view = sorted(tuple(row) for row in session.execute(SimpleStatement("SELECT k, c, v, a FROM ks.t_v", consistency_level=cl)))
             assert len(base) == 18 and view == base, 'through {}: base {}, view {}'.format(node.name, base, view)
             session.cluster.shutdown()
 
