@@ -106,8 +106,12 @@ VIEW_SCHEMA = [
     "CREATE MATERIALIZED VIEW ks.t2_k AS SELECT k, c FROM ks.t2 WHERE k IS NOT NULL AND c IS NOT NULL PRIMARY KEY (c, k)",
     "CREATE MATERIALIZED VIEW ks.t3_two AS SELECT * FROM ks.t3 WHERE k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL AND a IS NOT NULL PRIMARY KEY (k, c, v, a)",
 ]
-# made on a DSE node started with -Dcassandra.mv.create_legacy_schema=true, as DSE 6.0 and earlier made views
-LEGACY_VIEW = "CREATE MATERIALIZED VIEW ks.t_lt AS SELECT * FROM ks.t WHERE k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k, c)"
+# made on a DSE node started with -Dcassandra.mv.create_legacy_schema=true, as DSE 6.0 and earlier made views: t_lf
+# filters on a column outside its primary key
+LEGACY_VIEWS = [
+    "CREATE MATERIALIZED VIEW ks.t_lt AS SELECT * FROM ks.t WHERE k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k, c)",
+    "CREATE MATERIALIZED VIEW ks.t_lf AS SELECT k, c, a FROM ks.t WHERE k IS NOT NULL AND c IS NOT NULL AND b = 1 PRIMARY KEY (c, k)",
+]
 # a base key's writes, in timestamp order: rows moved between view partitions, into and out of a filter, kept live by a
 # hidden column only and deleted
 VIEW_WRITES = [
@@ -1952,13 +1956,14 @@ class DseRollbackMixin(object):
     @pytest.mark.timeout(3000)
     def test_rollback_with_views(self):
         """
-        Materialized views DSE made, of its legacy format and of DSE 6.7's format with hidden columns, keep their rows
+        Materialized views DSE made, of its legacy format (one filtering on a column outside its primary key) and of DSE
+        6.7's format with hidden columns, keep their rows
         while two of four nodes run in the DSE mode and after they go back to DSE: writes through every node move rows
         between view partitions, into and out of a filter, keep them live through a hidden column only and delete them,
         also while a DSE node is down and gets hints, and after the base tables' sstables are compacted on the mode
         nodes and one is truncated through a mode node. Reads at ALL through a DSE node and a mode node return the rows
         the view definitions give from the base tables, with no digest mismatch between DSE and mode replicas, but one a
-        read repair resolves in the legacy view's partitions rows moved out of, also after the nodes that went back
+        read repair resolves in the legacy views' partitions rows moved out of, also after the nodes that went back
         compact the views' sstables they wrote. The mode nodes refuse to change the base tables.
         """
         self.prepare()
@@ -2016,9 +2021,10 @@ class DseRollbackMixin(object):
     @pytest.mark.timeout(3000)
     def test_upgrade_with_views(self):
         """
-        Materialized views DSE made keep their rows through the upgrade from DSE to the DSE mode, UPGRADING and NONE,
-        with writes through every node at each step and reads at ALL with no digest mismatch, but one a read repair
-        resolves in the legacy view's partitions rows moved out of. In NONE, a column added to a base table gets a
+        Materialized views DSE made, a legacy view filtering on a column outside its primary key included, keep their
+        rows through the upgrade from DSE to the DSE mode, UPGRADING and NONE, with writes through every node at each
+        step and reads at ALL with no digest mismatch, but one a read repair resolves in the legacy views' partitions
+        rows moved out of. In NONE, a column added to a base table gets a
         hidden column in the view that selects only the base key, which keeps a row live through it; a column no view
         needs for its rows' liveness is dropped from the views too, and dropping a column of a base table with a
         filtered view and a legacy view is refused.
@@ -2074,16 +2080,18 @@ class DseRollbackMixin(object):
         assert session.cluster.control_connection.wait_for_schema_agreement(wait_time=60)
         session.cluster.shutdown()
         session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
-        session.execute(LEGACY_VIEW)
+        for statement in LEGACY_VIEWS:
+            session.execute(statement)
         assert session.cluster.control_connection.wait_for_schema_agreement(wait_time=60)
         assert_one(session, "SELECT version FROM system_schema.views WHERE keyspace_name = 'ks' AND view_name = 't_v'", [1])
-        assert_one(session, "SELECT version FROM system_schema.views WHERE keyspace_name = 'ks' AND view_name = 't_lt'", [0])
+        for view in ('t_lt', 't_lf'):
+            assert_one(session, "SELECT version FROM system_schema.views WHERE keyspace_name = 'ks' AND view_name = '{}'".format(view), [0])
         session.cluster.shutdown()
         # the upgrade refuses to start a node with a view it hasn't built
         deadline = time.time() + 120
         for node in self.cluster.nodelist():
             session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
-            while len(list(session.execute("SELECT view_name FROM system.built_views WHERE keyspace_name = 'ks'"))) < 5:
+            while len(list(session.execute("SELECT view_name FROM system.built_views WHERE keyspace_name = 'ks'"))) < 6:
                 assert time.time() < deadline, 'views not built on {}'.format(node.name)
                 time.sleep(1)
             session.cluster.shutdown()
@@ -2128,10 +2136,11 @@ class DseRollbackMixin(object):
         session.cluster.shutdown()
         # the keys of VIEW_WRITES' rounds, and the rows they move away from
         keys = [10 * round + i for round in range(5) for i in range(len(self.cluster.nodelist()))]
-        # each replica of the legacy view gets the deletion of a row moved out of a partition from its own base replica,
-        # with that replica's time, which the digest includes: the partition's other rows are read on their own first
+        # each replica of a legacy view gets the deletion of a row moved out of a partition or out of the filter from its
+        # own base replica, with that replica's time, which the digest includes: the partition's other rows are read on
+        # their own first
         moved = [r.k for r in t if r.c == 1 and r.v == r.k + 100]
-        moved_from = {"SELECT v, k, c, a, b FROM ks.t_lt WHERE v = {}".format(k) for k in moved}
+        moved_from = {"SELECT v, k, c, a, b FROM ks.t_lt WHERE v = {}".format(k) for k in moved} | {"SELECT c, k, a FROM ks.t_lf WHERE c = 1"}
         expected = [("SELECT v, k, c, a, b FROM ks.t_lt WHERE v = {} AND k = {} AND c = 2".format(k, k),
                      [[r.v, r.k, r.c, r.a, r.b] for r in t if r.v == k and r.k == k and r.c == 2]) for k in moved]
         for v in set(keys) | {k + 100 for k in keys} | {7}:
@@ -2139,6 +2148,7 @@ class DseRollbackMixin(object):
             expected.append(("SELECT v, k, c, a, b FROM ks.t_lt WHERE v = {}".format(v), [[r.v, r.k, r.c, r.a, r.b] for r in t if r.v == v]))
         for c in (1, 2, 3, 5):
             expected.append(("SELECT c, k, a FROM ks.t_f WHERE c = {}".format(c), [[r.c, r.k, r.a] for r in t if r.c == c and r.b == 1]))
+            expected.append(("SELECT c, k, a FROM ks.t_lf WHERE c = {}".format(c), [[r.c, r.k, r.a] for r in t if r.c == c and r.b == 1]))
             expected.append(("SELECT c, k FROM ks.t2_k WHERE c = {}".format(c), [[r.c, r.k] for r in t2 if r.c == c]))
         for k in keys:
             expected.append(("SELECT k, c, v, a FROM ks.t3_two WHERE k = {}".format(k), [[r.k, r.c, r.v, r.a] for r in t3 if r.k == k and r.v is not None and r.a is not None]))
