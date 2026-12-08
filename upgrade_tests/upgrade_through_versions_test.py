@@ -581,11 +581,13 @@ class TestUpgrade(Tester):
             nodes = self.cluster.nodelist()
 
         self.install_nodetool_legacy_parsing()
+        self.fixture_dtest_setup.track_old_version_nodes()
         for node in nodes:
             logger.debug('Shutting down node: ' + node.name)
             node.drain()
             node.watch_log_for("DRAINED")
             node.stop(wait_other_notice=False)
+            self.fixture_dtest_setup.mark_upgraded(node)
 
         self.reinit_cluster_for_family(version_meta)
         for node in nodes:
