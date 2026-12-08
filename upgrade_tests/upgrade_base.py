@@ -175,8 +175,10 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
 
         # stop the nodes, this can fail due to https://issues.apache.org/jira/browse/CASSANDRA-8220 on MacOS
         # for the tests that run against 2.0. You will need to run those in Linux.
+        self.fixture_dtest_setup.track_old_version_nodes()
         node1.drain()
         node1.stop(gently=True)
+        self.fixture_dtest_setup.mark_upgraded(node1)
 
         # Ignore errors before upgrade on Windows
         # We ignore errors from 2.1, because windows 2.1
