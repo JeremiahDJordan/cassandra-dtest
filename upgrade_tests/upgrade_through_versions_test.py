@@ -949,10 +949,12 @@ class BootstrapMixin(object):
         self._check_values()
         self._check_counters()
 
+    @pytest.mark.timeout(3000)
     def test_bootstrap(self):
         # try and add a new node
         self.upgrade_scenario(after_upgrade_call=(self._bootstrap_new_node,))
 
+    @pytest.mark.timeout(3000)
     def test_bootstrap_multidc(self):
         # try and add a new node
         # multi dc, 2 nodes in each dc
