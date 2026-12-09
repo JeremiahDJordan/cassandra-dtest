@@ -1737,6 +1737,7 @@ class DseRollbackMixin(object):
         for node in (node1, node2, node3):
             self._assert_access(node, 'ml_user', allowed=["SELECT * FROM ks.u"], refused=["SELECT * FROM ks.t", "INSERT INTO ks.t (k, v) VALUES (1, 1)"])
             self._assert_access(node, 'dse_user2', allowed=["SELECT * FROM ks.u"], refused=["INSERT INTO ks.u (k, v) VALUES (3, 3)"])
+        self._check_auth_while_mixed(node1, node2)
 
         self.downgrade_to_version(self.test_version_metas[1], partial=True, nodes=(node1,))
         if self.test_version_metas[1].family == DSE_6_9:
@@ -1755,6 +1756,9 @@ class DseRollbackMixin(object):
             self._assert_login_refused(node, 'ml_dropped')
         self._assert_access(node1, 'ml_user', allowed=["TRUNCATE ks.u"])
         self._assert_access(node2, 'dse_user', allowed=["TRUNCATE ks.t"])
+
+    def _check_auth_while_mixed(self, node1, node2):
+        pass
 
     def _superuser_session(self, node):
         return self.patient_exclusive_cql_connection(node, user='cassandra', password='cassandra', protocol_version=self.protocol_version)
@@ -1830,11 +1834,19 @@ class DseRollbackMixin(object):
         session.cluster.shutdown()
         node2.start(wait_for_binary_proto=True)
         self._assert_same_schema(keyspaces=('ddl_mode', 'ddl_dse'))
+        self._check_schema_pull_from_dse(node1, node2)
         self._assert_schema_in_use()
 
         self.downgrade_to_version(target_meta, partial=True, nodes=(node1,))
+        self._check_schema_after_rollback(node1, node2)
         self._assert_same_schema(keyspaces=('ddl_mode', 'ddl_dse'))
         self._assert_schema_in_use()
+
+    def _check_schema_pull_from_dse(self, node1, node2):
+        pass
+
+    def _check_schema_after_rollback(self, node1, node2):
+        pass
 
     def _assert_same_schema(self, keyspaces, nodes=None, timeout=120):
         """
@@ -2147,6 +2159,49 @@ class Dse51RollbackMixin(DseRollbackMixin):
     test_rollback_with_views = None
     test_upgrade_with_views = None
 
+    def _check_auth_while_mixed(self, node1, node2):
+        """
+        The node in the DSE mode lists every permission, skipping the PROXY.* ones DSE 5.1 grants, and a table it drops
+        loses the grants a DSE 5.1 node made on it, which the mode node's index of grants doesn't hold.
+        """
+        session = self._superuser_session(node1)
+        assert ('ml_user', '<table ks.u>', 'SELECT') in {(row.role, row.resource, row.permission) for row in session.execute("LIST ALL PERMISSIONS")}
+        session.execute("CREATE TABLE ks.dropped (k int PRIMARY KEY, v int)")
+        session.cluster.shutdown()
+        session = self._superuser_session(node2)
+        session.execute("GRANT SELECT ON ks.dropped TO dse_user")
+        session.cluster.shutdown()
+        self._assert_access(node1, 'dse_user', allowed=["SELECT * FROM ks.dropped"])
+        session = self._superuser_session(node1)
+        session.execute("DROP TABLE ks.dropped")
+        session.execute("CREATE TABLE ks.dropped (k int PRIMARY KEY, v int)")
+        session.cluster.shutdown()
+        for node in (node1, node2):
+            self._assert_access(node, 'dse_user', refused=["SELECT * FROM ks.dropped"])
+
+    def _check_schema_pull_from_dse(self, node1, node2):
+        """
+        The node in the DSE mode, down while a DSE 5.1 node makes a change, pulls it from DSE 5.1 at its start.
+        """
+        node1.stop(wait_other_notice=True)
+        session = self.patient_exclusive_cql_connection(node2, protocol_version=self.protocol_version)
+        session.cluster.max_schema_agreement_wait = 0
+        session.execute("ALTER TABLE ddl_dse.t ADD pulled int", timeout=60)
+        session.cluster.shutdown()
+        node1.start(wait_for_binary_proto=True)
+        self._assert_same_schema(keyspaces=('ddl_mode', 'ddl_dse'))
+
+    def _check_schema_after_rollback(self, node1, node2):
+        """
+        DSE 5.1 alters the tables the node made in the DSE mode, which checks their options again, and compacts the
+        schema tables the node wrote.
+        """
+        session = self.patient_exclusive_cql_connection(node2, protocol_version=self.protocol_version)
+        for table in ('opts', 't'):
+            session.execute("ALTER TABLE ddl_mode.{} WITH comment = 'altered on DSE 5.1'".format(table))
+        session.cluster.shutdown()
+        node1.nodetool('compact system_schema')
+
     def test_repair_refused_while_mixed(self):
         """
         With one node in the DSE mode and two DSE 5.1 nodes, a repair started on the node in the mode, and one started
@@ -2166,8 +2221,10 @@ class Dse51RollbackMixin(DseRollbackMixin):
             r'Repair .* failed', 'RepairException', 'Session completed with the following error')
         with pytest.raises(ToolError, match="is a DSE 5.1 node, with which this release doesn't repair"):
             node1.nodetool('repair -full ks')
-        with pytest.raises(ToolError):
+        start = time.time()
+        with pytest.raises(ToolError, match='negative replies from endpoints'):
             node2.nodetool('repair -full ks')
+        assert time.time() - start < 60, 'the repair DSE 5.1 started failed after {} s'.format(time.time() - start)
 
         self.downgrade_to_version(self.test_version_metas[1], partial=True, nodes=(node1,))
         node2.nodetool('repair -full ks')
@@ -2186,6 +2243,9 @@ class Dse51RollbackMixin(DseRollbackMixin):
         session.cluster.shutdown()
 
         self.upgrade_to_starting_version(nodes=[node1])
+        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
+        assert_all(session, "SELECT peer FROM system.peers_v2", [[node2.address()], [node3.address()]], ignore_order=True)
+        session.cluster.shutdown()
         self.downgrade_to_version(self.test_version_metas[1], partial=True, nodes=(node1,))
         node3.decommission()
         node3.stop(wait_other_notice=True)
@@ -2195,9 +2255,15 @@ class Dse51RollbackMixin(DseRollbackMixin):
             session.execute(SimpleStatement("INSERT INTO ks.t (k, v) VALUES ({}, {})".format(k, k), consistency_level=ConsistencyLevel.ALL))
         session.cluster.shutdown()
 
-        self.upgrade_to_starting_version(nodes=[node1])
+        # node 2, which knows that node 3 left, is down while node 1 starts
+        self.upgrade_to_starting_version(nodes=[node1], start=False)
+        node2.stop(wait_other_notice=True)
+        node1.start(wait_for_binary_proto=True)
         session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
         assert_all(session, "SELECT peer FROM system.peers_v2", [[node2.address()]])
+        session.cluster.shutdown()
+        node2.start(wait_for_binary_proto=True)
+        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
         assert_all(session, "SELECT k, v FROM ks.t", [[k, k] for k in range(20)], cl=ConsistencyLevel.ALL, ignore_order=True)
         session.cluster.shutdown()
         status = node1.nodetool('status')[0]
