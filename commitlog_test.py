@@ -604,7 +604,7 @@ class TestCommitLog(Tester):
             header_bytes = header_bytes.replace('LZ4Compressor'.encode("ascii"), 'LZ5Compressor'.encode("ascii"))
             assert 'LZ4Compressor'.encode("ascii") not in header_bytes
             assert 'LZ5Compressor'.encode("ascii") in header_bytes
-            with open(os.path.join(cl_dir, cl), 'wb') as f:
+            with open(os.path.join(cl_dir, cl), 'r+b') as f:
                 f.seek(0)
                 f.write(header_bytes)
                 f.seek(crc_pos)
