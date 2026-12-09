@@ -21,13 +21,13 @@ from cassandra.query import SimpleStatement
 
 from dtest import Tester, needs_cms_initialize
 from tools.misc import generate_ssl_stores, new_node
-from .dse_procedure import (dse_snitch_location, set_dse_internode_ssl, set_dse_location, set_dse_nodesync,
-                            stop_dse_node_for_upgrade)
+from .dse_procedure import (dse_snitch_location, repair_after_upgrade, set_dse_internode_ssl, set_dse_location,
+                            set_dse_nodesync, stop_dse_nodes_for_upgrade)
 from .upgrade_manifest import (build_upgrade_pairs, jdk_compatible_steps,
                                current_4_0_x, current_4_1_x, current_5_0_x,
                                indev_trunk,
                                CASSANDRA_5_0,
-                               CC4, CC5, DSE_FAMILIES, HCD_1, HCD_2,
+                               CC4, CC5, HCD_1, HCD_2, dse_mode_path,
                                get_cluster_class, upgrade_options,
                                RUN_STATIC_UPGRADE_MATRIX, CURRENT_JAVA_VERSION)
 
@@ -370,9 +370,13 @@ class TestUpgrade(Tester):
             logger.info("changing cluster type to {} (from {} bc {})".format(meta_family_class, self.cluster.__class__, meta))
             self.cluster.__class__ = meta_family_class
             self.cluster._cassandra_version = self.cluster.dse_username = self.cluster.dse_password = self.cluster.opscenter = None
-            set_dse_nodesync(self.cluster)
+            if self.is_dse_mode_path():
+                set_dse_nodesync(self.cluster)
             return True
         return False
+
+    def is_dse_mode_path(self):
+        return dse_mode_path(self.test_version_metas[0], self.test_version_metas[-1])
 
     def prepare(self):
         if type(self).__name__ == "TestUpgrade":
@@ -462,7 +466,7 @@ class TestUpgrade(Tester):
         for i, node in enumerate(cluster.nodelist(), 1):
             node_name = 'node' + str(i)
             setattr(self, node_name, node)
-        self.dse_location = dse_snitch_location(cluster, self.node1) if self.test_version_metas[0].family in DSE_FAMILIES else None
+        self.dse_location = dse_snitch_location(cluster, self.node1) if self.is_dse_mode_path() else None
 
         if create_schema:
             if rolling:
@@ -545,7 +549,7 @@ class TestUpgrade(Tester):
         logger.debug("***using internode ssl***")
         generate_ssl_stores(self.fixture_dtest_setup.test_path)
         self.cluster.enable_internode_ssl(self.fixture_dtest_setup.test_path)
-        if self.test_version_metas[0].family in DSE_FAMILIES:
+        if self.is_dse_mode_path():
             set_dse_internode_ssl(self.cluster, self.test_version_metas[0])
 
     def tearDown(self):
@@ -590,11 +594,12 @@ class TestUpgrade(Tester):
             nodes = self.cluster.nodelist()
 
         self.install_nodetool_legacy_parsing()
-        for node in nodes:
-            logger.debug('Shutting down node: ' + node.name)
-            if self.test_version_metas[0].family in DSE_FAMILIES:
-                stop_dse_node_for_upgrade(node, wait_other_notice=False)
-            else:
+        if self.is_dse_mode_path():
+            logger.debug('Shutting down nodes: ' + ', '.join(node.name for node in nodes))
+            stop_dse_nodes_for_upgrade(nodes, wait_other_notice=False)
+        else:
+            for node in nodes:
+                logger.debug('Shutting down node: ' + node.name)
                 node.drain()
                 node.watch_log_for("DRAINED")
                 node.stop(wait_other_notice=False)
@@ -660,6 +665,8 @@ class TestUpgrade(Tester):
                     node.start(wait_other_notice=400, wait_for_binary_proto=True)
                 if rolling:
                     self._check_on_subprocs(self.fixture_dtest_setup.subprocs)
+        if self.is_dse_mode_path():
+            repair_after_upgrade(self.cluster)
         return True
 
     def _log_current_ver(self, current_version_meta):
@@ -980,6 +987,7 @@ class MultiDcInternodeSslMixin(object):
     connections between data centers.
     """
 
+    @pytest.mark.timeout(3000)
     def test_rolling_upgrade_multidc_with_internode_ssl(self):
         self.prepare()
         self._enable_internode_ssl()
@@ -1009,7 +1017,7 @@ def create_upgrade_class(clsname, version_metas, protocol_version,
         parent_classes = (TestUpgrade, BootstrapMixin)
     else:
         parent_classes = (TestUpgrade,)
-    if version_metas[0].family in DSE_FAMILIES:
+    if dse_mode_path(version_metas[0], version_metas[-1]):
         parent_classes += (MultiDcInternodeSslMixin,)
 
     # short names for debug output

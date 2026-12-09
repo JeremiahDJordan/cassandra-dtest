@@ -19,9 +19,9 @@ from dtest import Tester
 from tools.assertions import assert_all, assert_one
 from tools.misc import generate_ssl_stores
 from .dse_procedure import (dse_snitch_location, set_dse_internode_ssl, set_dse_location, set_dse_nodesync,
-                            stop_dse_node_for_upgrade, stop_node_for_rollback_to_dse)
+                            stop_dse_nodes_for_upgrade, stop_nodes_for_rollback_to_dse, wait_for_hints_delivered)
 from .upgrade_manifest import (build_downgrade_pairs,
-                               CC4, CC5, DSE_6_9, DSE_FAMILIES, HCD_1, HCD_2,
+                               CC4, CC5, DSE_6_9, HCD_1, HCD_2, dse_mode_path,
                                get_cluster_class, upgrade_options)
 from .upgrade_through_versions_test import (data_writer, data_checker,
                                             counter_incrementer, counter_checker)
@@ -77,9 +77,13 @@ class TestDowngrade(Tester):
             logger.info("changing cluster type to {} (from {} bc {})".format(meta_family_class, self.cluster.__class__, meta))
             self.cluster.__class__ = meta_family_class
             self.cluster._cassandra_version = self.cluster.dse_username = self.cluster.dse_password = self.cluster.opscenter = None
-            set_dse_nodesync(self.cluster)
+            if self.is_dse_mode_path():
+                set_dse_nodesync(self.cluster)
             return True
         return False
+
+    def is_dse_mode_path(self):
+        return dse_mode_path(self.test_version_metas[1], self.test_version_metas[0])
 
     def prepare(self):
         if type(self).__name__ == "TestDowngrade":
@@ -146,7 +150,7 @@ class TestDowngrade(Tester):
             logger.debug("***using internode ssl***")
             generate_ssl_stores(self.fixture_dtest_setup.test_path)
             self.cluster.enable_internode_ssl(self.fixture_dtest_setup.test_path)
-            if self.test_version_metas[1].family in DSE_FAMILIES:
+            if self.is_dse_mode_path():
                 set_dse_internode_ssl(self.cluster, self.test_version_metas[1])
 
         logger.debug('Creating cluster (%s)' % self.test_version_metas[1].version)
@@ -156,7 +160,7 @@ class TestDowngrade(Tester):
 
         for i, node in enumerate(cluster.nodelist(), 1):
             setattr(self, 'node' + str(i), node)
-        self.dse_location = dse_snitch_location(cluster, self.node1) if self.test_version_metas[1].family in DSE_FAMILIES else None
+        self.dse_location = dse_snitch_location(cluster, self.node1) if self.is_dse_mode_path() else None
 
         if rolling:
             self._create_schema_for_rolling()
@@ -228,12 +232,12 @@ class TestDowngrade(Tester):
             nodes = self.cluster.nodelist()
 
         self.install_nodetool_legacy_parsing()
-        to_dse = version_meta.family in DSE_FAMILIES
-        for node in nodes:
-            if to_dse:
-                logger.debug('Shutting down node: ' + node.name)
-                stop_node_for_rollback_to_dse(node, wait_other_notice=False)
-            else:
+        to_dse = self.is_dse_mode_path()
+        if to_dse:
+            logger.debug('Shutting down nodes: ' + ', '.join(node.name for node in nodes))
+            stop_nodes_for_rollback_to_dse(nodes, wait_other_notice=False)
+        else:
+            for node in nodes:
                 logger.debug('Flushing node: ' + node.name)
                 node.nodetool('flush')
                 logger.debug('Shutting down node: ' + node.name)
@@ -272,11 +276,11 @@ class TestDowngrade(Tester):
         Upgrades the nodes (all by default), a node at a time, to the version the cluster is rolled back from.
         """
         starting_meta, target_meta = self.test_version_metas
-        from_dse = target_meta.family in DSE_FAMILIES
+        from_dse = self.is_dse_mode_path()
         self.reinit_cluster_for_family(starting_meta)
         for node in nodes or self.cluster.nodelist():
             if from_dse:
-                stop_dse_node_for_upgrade(node, wait_other_notice=False)
+                stop_dse_nodes_for_upgrade([node], wait_other_notice=False)
                 old_conf = node.get_conf_dir()
                 node.__class__ = self.cluster.getNodeClass()
                 if not os.path.exists(node.get_conf_dir()):
@@ -298,9 +302,9 @@ class TestDowngrade(Tester):
         """
         Remove config options from node's cassandra.yaml that the target version doesn't understand.
         """
-        if target_meta.family in DSE_FAMILIES:
+        if self.is_dse_mode_path():
             node.set_configuration_options({opt: None for opt in DSE_ROLLBACK_OPTIONS_TO_PRUNE}, delete_empty=True)
-            node.set_environment_variable('JVM_EXTRA_OPTS', '')
+            node.set_environment_variable('JVM_EXTRA_OPTS', os.environ.get('JVM_EXTRA_OPTS', ''))
             return
         for opt in CC5_CONFIG_OPTIONS_TO_PRUNE:
             node.set_configuration_options({opt: None})
@@ -503,9 +507,10 @@ class DseRollbackMixin(object):
     def test_rollback_with_paxos_batches_hints_and_indexes(self):
         """
         A node in the DSE mode coordinates LWTs, a logged batch and writes to SAI indexed columns (and a vector column
-        from DSE 6.9) while one DSE replica is down, holding hints for it, and is rolled back to DSE. Through the DSE
-        nodes: SERIAL reads see the LWTs, also with a quorum that needs the rolled back node; reads at ALL, index and ANN
-        queries return the rows; the replica that was down has the hinted rows.
+        from DSE 6.9) while one DSE replica is down, delivers the hints it holds for it, and is rolled back to DSE.
+        Through the DSE nodes, reads at ALL, index and ANN queries and SERIAL reads return the rows; the replica that
+        was down has the hinted rows on its own; the rolled back node keeps its Paxos state, and its own sstables and
+        index files answer the reads and queries.
         """
         self.prepare()
         target_meta = self.test_version_metas[1]
@@ -542,27 +547,46 @@ class DseRollbackMixin(object):
             session.execute(SimpleStatement(insert, consistency_level=ConsistencyLevel.QUORUM), (k, k, [1.0, float(k)]) if vectors else (k, k))
         session.cluster.shutdown()
 
+        # the replica that was down, alone, before any read through several replicas can repair it
         node3.start(wait_for_binary_proto=True)
+        wait_for_hints_delivered(node1)
+        node2.stop(wait_other_notice=True)
+        node1.stop(wait_other_notice=True)
+        self._assert_replica_rows(node3, vectors=False)
+        node2.start(wait_for_binary_proto=True)
+        node1.start(wait_for_binary_proto=True)
+
         self.downgrade_to_version(target_meta, partial=True, nodes=(node1,))
 
         for node in (node1, node2, node3):
             session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
-            self._assert_lwt_rows(session)
             assert_all(session, "SELECT k, v FROM ks.t", [[k, k] for k in range(20)], cl=ConsistencyLevel.ALL, ignore_order=True)
             assert_one(session, "SELECT k FROM ks.t WHERE v = 15", [15], cl=ConsistencyLevel.ALL)
             if vectors:
                 assert_one(session, "SELECT k FROM ks.t ORDER BY e ANN OF [1.0, 5.0] LIMIT 1", [5])
+            self._assert_lwt_rows(session)
             session.cluster.shutdown()
 
+        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
+        lwt_id = session.execute("SELECT id FROM system_schema.tables WHERE keyspace_name = 'ks' AND table_name = 'lwt'").one().id
+        assert len([row for row in session.execute("SELECT cf_id FROM system.paxos") if row.cf_id == lwt_id]) == 10
+        session.cluster.shutdown()
+
+        # a SERIAL quorum that needs the rolled back node's Paxos state, then that node's files alone
         node2.stop(wait_other_notice=True)
         session = self.patient_exclusive_cql_connection(node3, protocol_version=self.protocol_version)
         self._assert_lwt_rows(session)
         session.cluster.shutdown()
+        node3.stop(wait_other_notice=True)
+        self._assert_replica_rows(node1, vectors)
 
-        node1.stop(wait_other_notice=True)
-        session = self.patient_exclusive_cql_connection(node3, protocol_version=self.protocol_version)
+    def _assert_replica_rows(self, node, vectors):
+        session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
         assert_all(session, "SELECT k, v FROM ks.t", [[k, k] for k in range(20)], cl=ConsistencyLevel.ONE, ignore_order=True)
         assert_one(session, "SELECT k FROM ks.t WHERE v = 15", [15], cl=ConsistencyLevel.ONE)
+        if vectors:
+            assert_one(session, "SELECT k FROM ks.t ORDER BY e ANN OF [1.0, 5.0] LIMIT 1", [5])
+        session.cluster.shutdown()
 
     def _assert_lwt_rows(self, session):
         for k in range(10):
@@ -573,7 +597,7 @@ def create_downgrade_class(clsname, version_metas, protocol_version, extra_confi
     if extra_config is None:
         extra_config = (('partitioner', 'org.apache.cassandra.dht.Murmur3Partitioner'),)
 
-    parent_classes = (TestDowngrade, DseRollbackMixin) if version_metas[1].family in DSE_FAMILIES else (TestDowngrade,)
+    parent_classes = (TestDowngrade, DseRollbackMixin) if dse_mode_path(version_metas[1], version_metas[0]) else (TestDowngrade,)
 
     print("Creating downgrade test class {} ".format(clsname))
     print("  for C* versions:\n{} ".format(pprint.pformat(version_metas)))
