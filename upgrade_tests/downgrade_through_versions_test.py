@@ -1274,8 +1274,9 @@ class DseRollbackMixin(object):
 
     def test_operations_refused_in_dse_mode(self):
         """
-        A node in the DSE mode refuses decommission, move, removenode, rebuild, resetlocalschema and sstableloader
-        streams, imports the sstables of a DSE node, and a new node in the DSE mode doesn't bootstrap or replace a node.
+        A node in the DSE mode refuses decommission, move, removenode, rebuild, resetlocalschema (but in DSE_5_1) and
+        sstableloader streams, imports the sstables of a DSE node, and a new node in the DSE mode doesn't bootstrap or
+        replace a node.
         """
         self.prepare()
         mode = upgrade_options(self.test_version_metas[1], self.test_version_metas[0])['storage_compatibility_mode']
@@ -1300,8 +1301,11 @@ class DseRollbackMixin(object):
 
         self.upgrade_to_starting_version(nodes=[node1])
         host_id3 = self._host_id(node3)
-        for command, operation in (('decommission', 'Decommission'), ('move 0', 'Move'), ('removenode ' + host_id3, 'Removing a node'),
-                                   ('rebuild', 'Rebuild'), ('resetlocalschema', 'Resetting the local schema')):
+        refused = [('decommission', 'Decommission'), ('move 0', 'Move'), ('removenode ' + host_id3, 'Removing a node'), ('rebuild', 'Rebuild')]
+        # DSE 5.1 nodes answer the schema pulls of a node in DSE_5_1
+        if mode != 'DSE_5_1':
+            refused.append(('resetlocalschema', 'Resetting the local schema'))
+        for command, operation in refused:
             with pytest.raises(ToolError, match="{} isn't available in storage_compatibility_mode {}".format(operation, mode)):
                 node1.nodetool(command)
 
@@ -1322,14 +1326,26 @@ class DseRollbackMixin(object):
         node5 = self._new_node_in_dse_mode(node1, 'node5', '127.0.0.5')
         self._assert_start_refused(node5, "Replacing a node isn't available in storage_compatibility_mode " + mode,
                                    jvm_args=['-Dcassandra.replace_address_first_boot=' + node3.address()])
+        if mode == 'DSE_5_1':
+            # the node pulls the schema from DSE 5.1 node 2, which doesn't have the imported rows
+            node2.start(wait_other_notice=True, wait_for_binary_proto=True)
+            node1.nodetool('resetlocalschema')
+            session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
+            deadline = time.time() + 60
+            while not list(session.execute("SELECT table_name FROM system_schema.tables WHERE keyspace_name = 'ks' AND table_name = 't'")):
+                assert time.time() < deadline, 'ks.t not pulled back after resetlocalschema'
+                time.sleep(1)
+            session.cluster.shutdown()
+            node2.stop(wait_other_notice=True)
+            self._assert_rows_at_one(node1, [[k, k] for k in range(10)])
 
     @pytest.mark.timeout(3000)
     def test_upgrade_and_rollback_with_graph_analytics_dsefs_and_advanced_replication(self):
         """
         While a DSE node runs Graph and Analytics, a node doesn't start in the DSE mode and names that node. Once they,
         DSEFS and Advanced Replication are off on every DSE node, a node starts in the mode with the keyspaces they left,
-        among them those of a Core and a classic graph, and reads every table of these keyspaces. Back on DSE, with Graph
-        on again, both graphs answer.
+        among them those of a classic graph and, from DSE 6, of a Core graph, and reads every table of these keyspaces.
+        Back on DSE, with Graph on again, the graphs answer.
         """
         self.prepare()
         target_meta = self.test_version_metas[1]
@@ -1351,9 +1367,10 @@ class DseRollbackMixin(object):
             node.start(use_jna=True, wait_for_binary_proto=True, **(start_args if node is node2 else {}))
         node2.watch_log_for('DSE startup complete', timeout=300)
         self.dse_location = dse_snitch_location(cluster, node1)
-        # Analytics polls its leases, and its worker its master, on node2 while the other nodes restart
-        self.fixture_dtest_setup.ignore_log_patterns = ("doesn't start, as DSE's node files show", 'Exception while polling lease',
-                                                        'Connection to master failed')
+        # Analytics polls its leases, and its worker its master, on node2 while the other nodes restart; DSE 5.1's Spark
+        # master fails its shutdown when node2 stops
+        self.fixture_dtest_setup.ignore_log_patterns = ("doesn't start, as DSE's", 'Exception while polling lease',
+                                                        'Connection to master failed', 'SPARK-MASTER caused an exception in state SHUTTING_DOWN')
 
         session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
         keyspaces = {row.keyspace_name for row in session.execute("SELECT keyspace_name FROM system_schema.keyspaces")}
@@ -1366,11 +1383,11 @@ class DseRollbackMixin(object):
                   if row.keyspace_name in feature_keyspaces]
         session.cluster.shutdown()
         logger.info('Keyspaces of DSE features: {}, tables: {}'.format(feature_keyspaces, tables))
-        assert {'classic', 'classic_system', 'core'} <= feature_keyspaces
+        assert {'classic', 'classic_system'} | set(self.GRAPHS) <= feature_keyspaces
 
         self.upgrade_to_starting_version(nodes=[node1], start=False)
-        self._assert_start_refused(node1, "storage_compatibility_mode {} doesn't start, as DSE's node files show that node {} (host id {}) runs the workloads"
-                                          .format(mode, node2.address(), self._host_id(node2)))
+        self._assert_start_refused(node1, "storage_compatibility_mode {} doesn't start, as DSE's".format(mode))
+        assert node1.grep_log(re.escape("node {} (host id {}) runs the workloads".format(node2.address(), self._host_id(node2))))
         self.downgrade_to_version(target_meta, partial=True, nodes=(node1,), killed=True)
 
         node2.stop(wait_other_notice=True)
@@ -1378,12 +1395,17 @@ class DseRollbackMixin(object):
         node2.set_dse_configuration_options({'dsefs_options': {'enabled': False}, 'advanced_replication_options': {'enabled': False}})
         node2.start(wait_other_notice=True, wait_for_binary_proto=True, **start_args)
 
-        self.upgrade_to_starting_version(nodes=[node1])
+        self.upgrade_to_starting_version(nodes=[node1], start=False)
+        # DSE 5.1's Analytics makes CFS keyspaces when it starts, on DSE's CFSCompactionStrategy
+        if 'cfs' in keyspaces | feature_keyspaces:
+            node1.set_configuration_options({'dse_table_features_enabled': True})
+        node1.start(wait_other_notice=400, wait_for_binary_proto=True)
         session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
         assert feature_keyspaces <= {row.keyspace_name for row in session.execute("SELECT keyspace_name FROM system_schema.keyspaces")}
         for keyspace, table in tables:
             session.execute(SimpleStatement('SELECT * FROM "{}"."{}" LIMIT 10'.format(keyspace, table), consistency_level=ConsistencyLevel.ONE))
-        assert_all(session, "SELECT name FROM core.person", [['p{}'.format(i)] for i in range(5)], cl=ConsistencyLevel.ALL, ignore_order=True)
+        if 'core' in self.GRAPHS:
+            assert_all(session, "SELECT name FROM core.person", [['p{}'.format(i)] for i in range(5)], cl=ConsistencyLevel.ALL, ignore_order=True)
         session.cluster.shutdown()
 
         self.downgrade_to_version(target_meta, partial=True, nodes=(node1,))
@@ -1396,6 +1418,8 @@ class DseRollbackMixin(object):
 
     # DSE Graph takes a replication factor up to the number of nodes it counts as available, which can be 1
     GRAPH_REPLICATION = "{'class': 'SimpleStrategy', 'replication_factor': 1}"
+    # the graphs the DSE release makes: a classic graph, and a Core graph
+    GRAPHS = ('classic', 'core')
 
     @staticmethod
     def _host_id(node):
@@ -1418,15 +1442,19 @@ class DseRollbackMixin(object):
 
     def _create_graphs(self, node):
         """
-        Creates, through a DSE node running Graph, a classic graph and a Core graph, each with five vertices.
+        Creates, through a DSE node running Graph, the graphs of GRAPHS, each with five vertices.
         """
         session = self._graph_session(node, 'classic')
-        session.execute_graph('system.graph("classic").replication("{0}").systemReplication("{0}").engine(Classic).create()'
-                              .format(self.GRAPH_REPLICATION), execution_profile=EXEC_PROFILE_GRAPH_SYSTEM_DEFAULT)
+        # DSE 5.1 has only classic graphs, made with its default replication
+        create = ('system.graph("classic").replication("{0}").systemReplication("{0}").engine(Classic).create()'.format(self.GRAPH_REPLICATION)
+                  if 'core' in self.GRAPHS else 'system.graph("classic").create()')
+        session.execute_graph(create, execution_profile=EXEC_PROFILE_GRAPH_SYSTEM_DEFAULT)
         session.execute_graph("schema.config().option('graph.schema_mode').set('Development')")
         for i in range(5):
             session.execute_graph("g.addV('person').property('name', 'p{}')".format(i))
         session.cluster.shutdown()
+        if 'core' not in self.GRAPHS:
+            return
 
         session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
         session.execute("CREATE KEYSPACE core WITH replication = {} AND graph_engine = 'Core'".format(self.GRAPH_REPLICATION))
@@ -1436,7 +1464,7 @@ class DseRollbackMixin(object):
         session.cluster.shutdown()
 
     def _assert_graphs(self, node):
-        for graph in ('classic', 'core'):
+        for graph in self.GRAPHS:
             session = self._graph_session(node, graph)
             count = session.execute_graph("g.V().hasLabel('person').count()").one()
             assert getattr(count, 'value', count) == 5, graph
@@ -2164,6 +2192,7 @@ class Dse51RollbackMixin(DseRollbackMixin):
          "doesn't support: table ddl_mode.{}: name longer than 48 characters".format('n' * 49)),
     ]
     INDEXED_V = 'Value{}'
+    GRAPHS = ('classic',)
 
     # DSE 5.1 doesn't repair or stream with a node in the DSE mode, refuses views keyed on two regular columns, and has
     # no views of DSE 6's format (test_legacy_view_while_mixed checks its own), storage-attached indexes or DSE 6's
@@ -2213,11 +2242,77 @@ class Dse51RollbackMixin(DseRollbackMixin):
         node3.stop(wait_other_notice=True)
         self._assert_legacy_view((node1,), cl=ConsistencyLevel.ONE)
 
-    def _wait_for_view_built(self, node, timeout=60):
+    def test_filtered_legacy_view_while_mixed(self):
+        """
+        A view DSE 5.1 made that filters on a column outside its primary key keeps the rows DSE gives it while a node runs
+        in the DSE mode, through writes on it and on a DSE 5.1 node that move rows into and out of its filter while the
+        third replica is down, which leaves that replica's view behind; as on DSE, a row moved out of the filter keeps
+        its view row through a live cell. After the node goes back to DSE 5.1 and compacts the view's sstables it wrote,
+        its own view has the same rows.
+        """
+        self.prepare()
+        cluster = self.cluster
+        cluster.populate(3)
+        node1, node2, node3 = cluster.nodelist()
+        # DSE 5.1 makes such views only with this option
+        set_jvm_options(cluster.nodelist(), *DSE_JVM_OPTIONS, '-Dcassandra.mv.allow_filtering_nonkey_columns_unsafe=true')
+        [node.start(use_jna=True, wait_for_binary_proto=True) for node in cluster.nodelist()]
+        self.dse_location = dse_snitch_location(cluster, node1)
+        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
+        session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
+        session.execute("CREATE TABLE ks.t (k int, c int, a int, b int, PRIMARY KEY (k, c))")
+        session.execute("CREATE MATERIALIZED VIEW ks.t_f AS SELECT k, c, a FROM ks.t WHERE k IS NOT NULL AND c IS NOT NULL AND b = 1 "
+                        "PRIMARY KEY (c, k)")
+        for k in range(10):
+            session.execute(SimpleStatement("INSERT INTO ks.t (k, c, a, b) VALUES ({}, 0, {}, {})".format(k, k, 1 if k < 5 else 2),
+                                            consistency_level=ConsistencyLevel.ALL))
+        session.cluster.control_connection.wait_for_schema_agreement()
+        session.cluster.shutdown()
+        for node in (node1, node2, node3):
+            self._wait_for_view_built(node, view='t_f')
+
+        self.upgrade_to_starting_version(nodes=[node1])
+        # the replicas diverge: node 3 gets neither the writes nor their hints
+        for node in (node1, node2):
+            node.nodetool('disablehandoff')
+        node3.stop(wait_other_notice=True)
+        for node, keys in ((node1, (0, 1, 5, 6)), (node2, (2, 3, 7, 8))):
+            session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
+            for k in keys:
+                session.execute(SimpleStatement("UPDATE ks.t SET b = {} WHERE k = {} AND c = 0".format(2 if k < 5 else 1, k),
+                                                consistency_level=ConsistencyLevel.QUORUM))
+            session.cluster.shutdown()
+        # as on DSE, a row moved out of the filter keeps its view row through its live cell a
+        expected = sorted([(0, k, k) for k in range(9)])
+        for node in (node1, node2):
+            self._assert_filtered_view(node, expected, ConsistencyLevel.QUORUM)
+
+        self.downgrade_to_version(self.test_version_metas[1], partial=True, nodes=(node1,))
+        node1.compact()
+        node2.stop(wait_other_notice=True)
+        self._assert_filtered_view(node1, expected, ConsistencyLevel.ONE)
+
+    def _assert_filtered_view(self, node, expected, cl, timeout=60):
+        """
+        Through `node`, ks.t has b = 1 for keys 4 to 8, and ks.t_f holds `expected` once the view updates are applied.
+        """
+        in_filter = sorted([(0, k, k) for k in range(4, 9)])
         session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
         deadline = time.time() + timeout
-        while not list(session.execute("SELECT view_name FROM system.built_views WHERE keyspace_name = 'ks' AND view_name = 't_v'")):
-            assert time.time() < deadline, 'ks.t_v not built on {} after {} s'.format(node.name, timeout)
+        while True:
+            base = sorted((row.c, row.k, row.a) for row in session.execute(SimpleStatement("SELECT k, c, a, b FROM ks.t", consistency_level=cl)) if row.b == 1)
+            view = sorted(tuple(row) for row in session.execute(SimpleStatement("SELECT c, k, a FROM ks.t_f", consistency_level=cl)))
+            if (base == in_filter and view == expected) or time.time() > deadline:
+                break
+            time.sleep(1)
+        assert base == in_filter and view == expected, 'through {}: base {}, view {}'.format(node.name, base, view)
+        session.cluster.shutdown()
+
+    def _wait_for_view_built(self, node, view='t_v', timeout=60):
+        session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
+        deadline = time.time() + timeout
+        while not list(session.execute("SELECT view_name FROM system.built_views WHERE keyspace_name = 'ks' AND view_name = '{}'".format(view))):
+            assert time.time() < deadline, 'ks.{} not built on {} after {} s'.format(view, node.name, timeout)
             time.sleep(1)
         session.cluster.shutdown()
 
