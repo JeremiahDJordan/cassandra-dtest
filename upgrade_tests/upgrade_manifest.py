@@ -55,6 +55,7 @@ DSE_6_9_RE = re.compile(r'^4\.0\.0\.69\d+$')
 
 
 DSE_FAMILIES = (DSE_5_1, DSE_6_8, DSE_6_9)
+DSE_MODES = ('DSE_6_8', 'DSE_6_9')
 
 
 RUN_STATIC_UPGRADE_MATRIX = os.environ.get('RUN_STATIC_UPGRADE_MATRIX', '').lower() in ('yes', 'true')
@@ -88,6 +89,14 @@ def upgrade_options(starting_meta, meta):
     if starting_meta.family == DSE_6_9:
         return {'storage_compatibility_mode': 'DSE_6_9', 'paxos_variant': 'v1'}
     return {}
+
+
+def dse_mode_path(starting_meta, meta):
+    """
+    Whether a cluster that started on `starting_meta` runs `meta` in a DSE compatibility mode: the upgrade from DSE 6.8
+    or 6.9 to converged core 5.0.
+    """
+    return upgrade_options(starting_meta, meta).get('storage_compatibility_mode') in DSE_MODES
 
 
 def is_same_family_current_to_indev(origin, destination):
@@ -450,11 +459,16 @@ def build_downgrade_pairs():
     starting_meta is the higher version and upgrade_meta is the lower version).
     """
     valid_downgrade_pairs = []
+    filter_for_current_family = CONFIG.getoption("--upgrade-target-version-only")
 
     for origin_meta, destination_metas in list(DOWNGRADE_MANIFEST.items()):
         for destination_meta in destination_metas:
             if not (origin_meta and destination_meta):
                 logger.debug("skipping downgrade class creation as a version is undefined, versions: {} and {}".format(origin_meta, destination_meta))
+                continue
+
+            if filter_for_current_family and not origin_meta.matches_current_env_version_family:
+                logger.debug("skipping downgrade class creation, origin version {} does not match target version {}, and --upgrade-target-version-only was set".format(origin_meta.name, VERSION_FAMILY))
                 continue
 
             if not _have_common_proto(origin_meta, destination_meta):

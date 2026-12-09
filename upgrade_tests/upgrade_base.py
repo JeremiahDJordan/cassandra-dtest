@@ -12,7 +12,7 @@ from abc import ABCMeta
 from ccmlib.common import get_available_jdk_versions, get_jdk_version_int, get_version_from_build, is_win, update_java_version
 
 from .dse_procedure import dse_to_cc4_ignore_log_patterns, set_dse_nodesync, stop_dse_nodes_for_upgrade
-from .upgrade_manifest import CASSANDRA_4_0, DSE_FAMILIES, HCD_1, get_cluster_class, upgrade_options
+from .upgrade_manifest import CASSANDRA_4_0, DSE_FAMILIES, HCD_1, dse_mode_path, get_cluster_class, upgrade_options
 
 from dtest import Tester, create_ks
 
@@ -259,6 +259,9 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
         for s in sessions_and_meta:
             time.sleep(5)
             yield s
+
+    def is_dse_mode_path(self):
+        return dse_mode_path(self.UPGRADE_PATH.starting_meta, self.UPGRADE_PATH.upgrade_meta)
 
     def get_version(self):
         node1 = self.cluster.nodelist()[0]

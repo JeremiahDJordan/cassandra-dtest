@@ -64,19 +64,45 @@ def stop_dse_nodes_for_upgrade(nodes, **stop_args):
             shutil.move(segment, moved)
 
 
-def stop_node_for_rollback_to_dse(node, **stop_args):
+def wait_for_hints_delivered(node):
     """
-    Stops a converged core 5.0 node in a DSE compatibility mode to start it on the DSE release it came from, as the
-    rollback does: client requests off, its hints delivered, drained, and the files DSE doesn't read deleted (commit log
-    segments, hints files, compaction controller configurations and saved caches).
+    Waits until a converged core 5.0 node holds no hints for any node.
     """
-    node.nodetool('disablebinary')
     _wait_for_hints_delivered(node, 'listpendinghints', 'This node does not have any pending hints')
-    _drain_and_stop(node, stop_args)
-    txn_logs = _node_files(node, 'data*/**/*_txn_*.log')
-    assert not txn_logs, 'transaction logs left on {} after the drain: {}'.format(node.name, txn_logs)
-    for f in _node_files(node, 'commitlogs/*', 'hints/*', 'metadata/*-controller-config.JSON', 'saved_caches/*'):
-        os.remove(f)
+
+
+def repair_after_upgrade(cluster, timeout=120):
+    """
+    Repairs the cluster once every node runs in NONE and they agree on one schema version, as the upgrade from DSE ends.
+    """
+    node = cluster.nodelist()[0]
+    deadline = time.time() + timeout
+    while True:
+        versions = re.findall(r'^\s+[0-9a-f-]{36}: \[', node.nodetool('describecluster')[0], re.M)
+        if len(versions) == 1:
+            break
+        if time.time() > deadline:
+            raise AssertionError('{} schema versions after {} s'.format(len(versions), timeout))
+        time.sleep(1)
+    node.nodetool('repair -full')
+
+
+def stop_nodes_for_rollback_to_dse(nodes, **stop_args):
+    """
+    Stops converged core 5.0 nodes in a DSE compatibility mode to start them on the DSE release they came from, as the
+    rollback does: client requests off and their hints delivered while they are all up, then each drained and the files
+    DSE doesn't read deleted (commit log segments, hints files, compaction controller configurations and saved caches).
+    """
+    for node in nodes:
+        node.nodetool('disablebinary')
+    for node in nodes:
+        wait_for_hints_delivered(node)
+    for node in nodes:
+        _drain_and_stop(node, stop_args)
+        txn_logs = _node_files(node, 'data*/**/*_txn_*.log')
+        assert not txn_logs, 'transaction logs left on {} after the drain: {}'.format(node.name, txn_logs)
+        for f in _node_files(node, 'commitlogs/*', 'hints/*', 'metadata/*-controller-config.JSON', 'saved_caches/*'):
+            os.remove(f)
 
 
 def dse_snitch_location(cluster, node):
