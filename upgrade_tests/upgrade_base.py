@@ -306,6 +306,6 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
             self.cluster.__class__ = meta_family_class
             # todo – move to `Cluster.reinit()` (so subclasses can reinit their own fields)
             self.cluster._cassandra_version = self.cluster.dse_username = self.cluster.dse_password = self.cluster.opscenter = None
-            set_dse_nodesync(self.cluster)
+            set_dse_nodesync(self.cluster, meta.family)
             return True
         return False

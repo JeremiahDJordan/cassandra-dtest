@@ -7,13 +7,13 @@ from .upgrade_manifest import CC4, DSE_5_1, DSE_6_8, DSE_6_9
 DSE_CC4_FIRST_HANDSHAKE_ERROR = r'Peer /?[0-9.]+(:\d+)? has a version \(102\) that is incompatible with the version this node can handle'
 
 
-def set_dse_nodesync(cluster):
+def set_dse_nodesync(cluster, family):
     """
-    Turns DSE's NodeSync service off while the cluster is a DSE cluster, as the upgrade procedure does: it sends DSE's
-    own messages to the other nodes. Converged core 5.0 doesn't take the option. Called on a change of the cluster's
-    class, before its install is set, so the option isn't persisted here.
+    Turns DSE's NodeSync service off while the cluster is a DSE cluster of `family`, as the upgrade procedure does: it
+    sends DSE's own messages to the other nodes. DSE 5.1 has no NodeSync and converged core 5.0 doesn't take the option.
+    Called on a change of the cluster's class, before its install is set, so the option isn't persisted here.
     """
-    if isinstance(cluster, DseCluster):
+    if isinstance(cluster, DseCluster) and family != DSE_5_1:
         cluster._config_options['nodesync'] = {'enabled': False}
     else:
         cluster._config_options.pop('nodesync', None)
