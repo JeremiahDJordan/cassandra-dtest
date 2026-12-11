@@ -11,7 +11,7 @@ from abc import ABCMeta
 
 from ccmlib.common import get_available_jdk_versions, get_jdk_version_int, get_version_from_build, is_win, update_java_version
 
-from .dse_procedure import set_dse_nodesync
+from .dse_procedure import dse_to_cc4_ignore_log_patterns, set_dse_nodesync
 from .upgrade_manifest import CASSANDRA_4_0, HCD_1, get_cluster_class, upgrade_options
 
 from dtest import Tester, create_ks
@@ -47,6 +47,9 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
             r'RejectedExecutionException.*ThreadPoolExecutor has shut down',  # see  CASSANDRA-12364
             r'Collectd is only supported on Linux',
         ]
+        if self.UPGRADE_PATH:
+            fixture_dtest_setup.ignore_log_patterns = dse_to_cc4_ignore_log_patterns(
+                [self.UPGRADE_PATH.starting_meta, self.UPGRADE_PATH.upgrade_meta])
 
     @pytest.fixture(autouse=True)
     def around_test(self):

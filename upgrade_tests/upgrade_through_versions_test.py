@@ -21,7 +21,7 @@ from cassandra.query import SimpleStatement
 
 from dtest import Tester, needs_cms_initialize
 from tools.misc import generate_ssl_stores, new_node
-from .dse_procedure import set_dse_nodesync
+from .dse_procedure import dse_to_cc4_ignore_log_patterns, set_dse_nodesync
 from .upgrade_manifest import (build_upgrade_pairs, jdk_compatible_steps,
                                current_4_0_x, current_4_1_x, current_5_0_x,
                                indev_trunk,
@@ -362,6 +362,7 @@ class TestUpgrade(Tester):
             # CC4->CC5 upgrade: gossip shutdown message deserialization mismatch during rolling upgrade
             r'unexpected exception caught while deserializing a message.*GossipShutdown',
         )
+        fixture_dtest_setup.ignore_log_patterns = dse_to_cc4_ignore_log_patterns(self.test_version_metas)
 
     def reinit_cluster_for_family(self, meta):
         meta_family_class = get_cluster_class(meta.family)
