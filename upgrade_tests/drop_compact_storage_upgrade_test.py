@@ -1,3 +1,4 @@
+import platform
 import time
 
 import pytest
@@ -19,6 +20,9 @@ VERSION_40 = 'github:apache/cassandra-4.0'
 @pytest.mark.upgrade_test
 class TestDropCompactStorage(Tester):
     def prepare(self):
+        # The JNA of Cassandra 2.2 has no native library for aarch64, so a 2.2 node doesn't start there
+        if platform.machine() in ('aarch64', 'arm64'):
+            pytest.skip(reason="Cassandra {} doesn't start on aarch64".format(current_2_2_x.version))
         cluster = self.cluster
         cluster.populate(3)
         node1, node2, node3 = cluster.nodelist()
