@@ -32,7 +32,7 @@ from .dse_procedure import (DSE_6_9_STALE_VERSION_HINT_ERROR, DSE_JVM_OPTIONS, D
                             restart_after_rollback_to_dse_6_9, set_auth_classes, set_dse_internode_ssl,
                             set_dse_location, set_dse_options, set_jvm_options, stop_dse_nodes_for_upgrade,
                             stop_nodes_for_rollback_to_dse, tiered_table_directories, wait_for_dse_hints_delivered,
-                            use_dse_51_jdk, wait_for_hints_delivered, wait_for_hints_files_gone)
+                            restore_environment, use_dse_51_jdk, wait_for_hints_delivered, wait_for_hints_files_gone)
 from .upgrade_manifest import (build_downgrade_pairs,
                                CC4, CC5, DSE_5_1, DSE_6_8, DSE_6_9, DSE_FAMILIES, HCD_1, HCD_2, dse_mode_path,
                                get_cluster_class, upgrade_options)
@@ -150,6 +150,7 @@ class TestDowngrade(Tester):
     test_version_metas = None  # set on init to know which versions to use
     subprocs = None
     extra_config = None
+    saved_environment = None
 
     @pytest.fixture(autouse=True)
     def fixture_add_additional_log_patterns(self, fixture_dtest_setup):
@@ -163,6 +164,11 @@ class TestDowngrade(Tester):
         )
         if any(meta.family in DSE_FAMILIES for meta in self.test_version_metas or ()):
             fixture_dtest_setup.ignore_log_patterns = DSE_START_SCHEMA_READ_ERRORS
+
+    @pytest.fixture(autouse=True)
+    def fixture_restore_environment(self):
+        yield
+        restore_environment(self.saved_environment)
 
     def reinit_cluster_for_family(self, meta):
         meta_family_class = get_cluster_class(meta.family)
@@ -189,7 +195,7 @@ class TestDowngrade(Tester):
             target_meta.version, target_meta.java_version))
         cluster = self.cluster
         self.reinit_cluster_for_family(target_meta)
-        use_dse_51_jdk(target_meta)
+        self.saved_environment = use_dse_51_jdk(target_meta)
         cluster.set_install_dir(version=target_meta.version)
         self.install_nodetool_legacy_parsing()
         self.fixture_dtest_setup.reinitialize_cluster_for_different_version()
@@ -2211,11 +2217,19 @@ class Dse51RollbackMixin(DseRollbackMixin):
             time.sleep(1)
         session.cluster.shutdown()
 
-    def _assert_legacy_view(self, coordinators, cl=ConsistencyLevel.ALL):
+    def _assert_legacy_view(self, coordinators, cl=ConsistencyLevel.ALL, timeout=60):
+        """
+        The view of ks.t holds the 18 base rows, read through each coordinator, once the view updates are applied.
+        """
         for node in coordinators:
             session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
-            base = sorted(tuple(row) for row in session.execute(SimpleStatement("SELECT k, c, v, a FROM ks.t", consistency_level=cl)))
-            view = sorted(tuple(row) for row in session.execute(SimpleStatement("SELECT k, c, v, a FROM ks.t_v", consistency_level=cl)))
+            deadline = time.time() + timeout
+            while True:
+                base = sorted(tuple(row) for row in session.execute(SimpleStatement("SELECT k, c, v, a FROM ks.t", consistency_level=cl)))
+                view = sorted(tuple(row) for row in session.execute(SimpleStatement("SELECT k, c, v, a FROM ks.t_v", consistency_level=cl)))
+                if (len(base) == 18 and view == base) or time.time() > deadline:
+                    break
+                time.sleep(1)
             assert len(base) == 18 and view == base, 'through {}: base {}, view {}'.format(node.name, base, view)
             session.cluster.shutdown()
 
