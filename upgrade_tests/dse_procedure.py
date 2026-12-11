@@ -24,6 +24,11 @@ DSE_JVM_OPTIONS = ('-Ddse.disable_endpoint_group_range_reads=true',)
 # The log check matches the repr of the error, with the stack trace's line breaks escaped
 DSE_6_9_STALE_VERSION_HINT_ERROR = (r'IllegalArgumentException: serializedSize\(\) called with non-matching version OSS_\d+'
                                     r'(?:\s|\\[nt])+at org\.apache\.cassandra\.hints\.HintMessage\$Encoded\.serializedSize')
+# at its start, a DSE node can read the schema of a table of its own dse_* keyspaces while a schema push writes it, and
+# log the table's columns as missing
+DSE_START_SCHEMA_READ_ERRORS = (r'Error reading the schema of table dse_\w+\.\w+ in system_schema\.columns',
+                                r'MissingColumns: No partition key columns found in schema table for dse_\w+\.\w+'
+                                r'.*org\.apache\.cassandra\.schema\.SchemaManager\.')
 # a handshake line of DSE's debug.log: its time, the peer's address and the messaging version
 HANDSHAKE = re.compile(r'(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),\d+ .*Starting handshake with peer \([^,]*,/([0-9.]+)[^)]*\)'
                        r'.*handshake version: ([^,\s]+)')

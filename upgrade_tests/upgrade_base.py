@@ -11,9 +11,10 @@ from abc import ABCMeta
 
 from ccmlib.common import get_available_jdk_versions, get_jdk_version_int, get_version_from_build, is_win, update_java_version
 
-from .dse_procedure import (DSE_JVM_OPTIONS, dse_to_cc4_ignore_log_patterns, set_dse_nodesync, set_jvm_options,
-                            stop_dse_nodes_for_upgrade)
-from .upgrade_manifest import CASSANDRA_4_0, DSE_6_8, DSE_6_9, DSE_FAMILIES, HCD_1, dse_mode_path, get_cluster_class, upgrade_options
+from .dse_procedure import (DSE_JVM_OPTIONS, DSE_START_SCHEMA_READ_ERRORS, dse_to_cc4_ignore_log_patterns,
+                            set_dse_nodesync, set_jvm_options, stop_dse_nodes_for_upgrade)
+from .upgrade_manifest import (CASSANDRA_4_0, DSE_6_8, DSE_6_9, DSE_FAMILIES, HCD_1, dse_mode_path, get_cluster_class,
+                               upgrade_options)
 
 from dtest import Tester, create_ks
 
@@ -51,6 +52,8 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
         if self.UPGRADE_PATH:
             fixture_dtest_setup.ignore_log_patterns = dse_to_cc4_ignore_log_patterns(
                 [self.UPGRADE_PATH.starting_meta, self.UPGRADE_PATH.upgrade_meta])
+        if self.UPGRADE_PATH and self.UPGRADE_PATH.starting_meta.family in DSE_FAMILIES:
+            fixture_dtest_setup.ignore_log_patterns = DSE_START_SCHEMA_READ_ERRORS
 
     @pytest.fixture(autouse=True)
     def around_test(self):

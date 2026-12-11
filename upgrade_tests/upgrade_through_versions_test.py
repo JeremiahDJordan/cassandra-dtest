@@ -21,8 +21,9 @@ from cassandra.query import SimpleStatement
 
 from dtest import Tester, needs_cms_initialize
 from tools.misc import generate_ssl_stores, new_node
-from .dse_procedure import (DSE_JVM_OPTIONS, dse_snitch_location, dse_to_cc4_ignore_log_patterns, repair_after_upgrade,
-                            restore_environment, set_dse_internode_ssl, set_dse_location, set_dse_nodesync, set_jvm_options,
+from .dse_procedure import (DSE_JVM_OPTIONS, DSE_START_SCHEMA_READ_ERRORS, dse_snitch_location,
+                            dse_to_cc4_ignore_log_patterns, repair_after_upgrade, restore_environment,
+                            set_dse_internode_ssl, set_dse_location, set_dse_nodesync, set_jvm_options,
                             stop_dse_nodes_for_upgrade, use_dse_51_jdk)
 from .upgrade_manifest import (build_upgrade_pairs, jdk_compatible_steps,
                                current_4_0_x, current_4_1_x, current_5_0_x,
@@ -381,6 +382,8 @@ class TestUpgrade(Tester):
             r'unexpected exception caught while deserializing a message.*GossipShutdown',
         )
         fixture_dtest_setup.ignore_log_patterns = dse_to_cc4_ignore_log_patterns(self.test_version_metas)
+        if any(meta.family in DSE_FAMILIES for meta in self.test_version_metas or ()):
+            fixture_dtest_setup.ignore_log_patterns = DSE_START_SCHEMA_READ_ERRORS
 
     @pytest.fixture(autouse=True)
     def fixture_restore_environment(self):

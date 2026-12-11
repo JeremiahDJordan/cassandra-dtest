@@ -26,14 +26,15 @@ from ccmlib.node import NodeError, ToolError
 from dtest import Runner, Tester, mk_bman_path
 from tools.assertions import assert_all, assert_invalid, assert_none, assert_not_running, assert_one
 from tools.misc import generate_ssl_stores
-from .dse_procedure import (DSE_6_9_STALE_VERSION_HINT_ERROR, DSE_JVM_OPTIONS, GOSSIPING_PROPERTY_FILE_SNITCH,
+from .dse_procedure import (DSE_6_9_STALE_VERSION_HINT_ERROR, DSE_JVM_OPTIONS, DSE_START_SCHEMA_READ_ERRORS,
+                            GOSSIPING_PROPERTY_FILE_SNITCH,
                             assert_no_transaction_logs, dse_snitch_location, prepare_files_for_rollback_to_dse, repair_after_upgrade,
                             restart_after_rollback_to_dse_6_9, set_auth_classes, set_dse_internode_ssl,
                             set_dse_location, set_dse_nodesync, set_jvm_options, stop_dse_nodes_for_upgrade,
                             stop_nodes_for_rollback_to_dse, tiered_table_directories, wait_for_dse_hints_delivered,
                             wait_for_hints_delivered, wait_for_hints_files_gone)
 from .upgrade_manifest import (build_downgrade_pairs,
-                               CC4, CC5, DSE_6_8, DSE_6_9, HCD_1, HCD_2, dse_mode_path,
+                               CC4, CC5, DSE_6_8, DSE_6_9, DSE_FAMILIES, HCD_1, HCD_2, dse_mode_path,
                                get_cluster_class, upgrade_options)
 from .upgrade_through_versions_test import (data_writer, data_checker,
                                             counter_incrementer, counter_checker)
@@ -159,6 +160,8 @@ class TestDowngrade(Tester):
             r'unexpected exception caught while deserializing.*GOSSIP_SHUTDOWN',
             r'Snitch definitions.*do not define a location',
         )
+        if any(meta.family in DSE_FAMILIES for meta in self.test_version_metas or ()):
+            fixture_dtest_setup.ignore_log_patterns = DSE_START_SCHEMA_READ_ERRORS
 
     def reinit_cluster_for_family(self, meta):
         meta_family_class = get_cluster_class(meta.family)
