@@ -239,6 +239,7 @@ class TestUpgradeSuperColumnsThrough(Tester):
         cluster.start()
         return cluster
 
+    @pytest.mark.skip(reason="Upgrades from the end of life 3.0 and 3.11 versions are no longer tested")
     def test_dense_supercolumn_3_0_created(self):
         cluster = self.prepare(cassandra_version='github:apache/cassandra-3.0')
         node = self.cluster.nodelist()[0]
@@ -277,6 +278,7 @@ class TestUpgradeSuperColumnsThrough(Tester):
             _validate_dense_thrift(client, cf='dense_super_1')
         _validate_dense_cql(cursor, cf='dense_super_1', is_version_4_or_greater=node.get_cassandra_version() >= CASSANDRA_4_0)
 
+    @pytest.mark.skip(reason="Upgrades from the end of life 3.0 and 3.11 versions are no longer tested")
     def test_dense_supercolumn(self):
         cluster = self.prepare()
         self.install_nodetool_legacy_parsing()
@@ -325,6 +327,7 @@ class TestUpgradeSuperColumnsThrough(Tester):
         cursor = self.patient_cql_connection(node, row_factory=dict_factory)
         _validate_dense_cql(cursor, cf='dense_super_1', is_version_4_or_greater=node.get_cassandra_version() >= CASSANDRA_4_0)
 
+    @pytest.mark.skip(reason="Upgrades from the end of life 3.0 and 3.11 versions are no longer tested")
     @since('3.0.99', max_version='4.99')
     def test_sparse_supercolumn(self):
         cluster = self.prepare()
