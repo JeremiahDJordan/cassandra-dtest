@@ -55,7 +55,7 @@ class TestSchemaChanges(Tester):
 
         try:
             session.execute(SimpleStatement("SELECT * FROM test_upgrades.foo", consistency_level=ConsistencyLevel.ALL))
-            pytest.fail("expected failure")
+            pytest.fail(reason="expected failure")
         except (ReadTimeout, OperationTimedOut):
             logger.debug("Checking node2 for warning in log")
             node2.watch_log_for(pattern, timeout=10)
@@ -64,7 +64,7 @@ class TestSchemaChanges(Tester):
         try:
             session.execute(SimpleStatement("SELECT * FROM test_upgrades.foo", consistency_level=ConsistencyLevel.ALL,
                                             fetch_size=None))
-            pytest.fail("expected failure")
+            pytest.fail(reason="expected failure")
         except (ReadTimeout, OperationTimedOut):
             logger.debug("Checking node2 for warning in log")
             pattern = r".*Got .* command for nonexistent table test_upgrades.foo.*"
@@ -75,7 +75,7 @@ class TestSchemaChanges(Tester):
             for i in range(20):
                 session.execute(SimpleStatement("SELECT * FROM test_upgrades.foo WHERE a = %d" % (i,),
                                                 consistency_level=ConsistencyLevel.ALL, fetch_size=None))
-            pytest.fail("expected failure")
+            pytest.fail(reason="expected failure")
         except (ReadTimeout, OperationTimedOut):
             logger.debug("Checking node2 for warning in log")
             pattern = r".*Got .* command for nonexistent table test_upgrades.foo.*"

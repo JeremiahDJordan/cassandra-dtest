@@ -14,7 +14,7 @@ from tools.jmxutils import (JolokiaAgent, make_mbean)
 from tools.misc import add_skip
 from .upgrade_base import UpgradeTester
 from .upgrade_manifest import (build_upgrade_pairs, RUN_STATIC_UPGRADE_MATRIX,
-                               CASSANDRA_4_1, CASSANDRA_5_0, CASSANDRA_5_1,
+                               CASSANDRA_4_1, CASSANDRA_5_0, CASSANDRA_6_0, CASSANDRA_7_0,
                                CC4, CC5, HCD_1, HCD_2)
 
 
@@ -90,7 +90,7 @@ class TestForRegressions(UpgradeTester):
         # Apache C* 4.1+: 'uuid_sstable_identifiers_enabled', default value 'false'
         # CC5 (inherits from Apache C* 5.0): 'uuid_sstable_identifiers_enabled', default value 'true'
         enable_uuid_sstable_id_families = (CC4, HCD_1)
-        uuid_sstable_id_enabled_families = (CASSANDRA_4_1, CASSANDRA_5_0, CASSANDRA_5_1, CC5, HCD_2)
+        uuid_sstable_id_enabled_families = (CASSANDRA_4_1, CASSANDRA_5_0, CASSANDRA_6_0, CASSANDRA_7_0, CC5, HCD_2)
 
         # Disable UUID sstable identifiers in starting version config options
         extra_config_options = None

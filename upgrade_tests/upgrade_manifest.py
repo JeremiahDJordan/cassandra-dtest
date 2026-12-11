@@ -31,8 +31,9 @@ CASSANDRA_3_11 = '3.11'
 CASSANDRA_4_0 = '4.0'
 CASSANDRA_4_1 = '4.1'
 CASSANDRA_5_0 = '5.0'
-CASSANDRA_5_1 = '5.1'
-TRUNK = CASSANDRA_5_1
+CASSANDRA_6_0 = '6.0'
+CASSANDRA_7_0 = '7.0'
+TRUNK = CASSANDRA_7_0
 
 # CC and DSE versions are prefixed with their C* version, as these are used in places
 CC4 = '4.0.11-cc4' # update if CC4 rebases off a newer C* version
@@ -147,8 +148,10 @@ def set_version_family():
         version_family = CASSANDRA_4_1
     elif current_version.vstring.startswith('5.0'):
         version_family = CASSANDRA_5_0
-    elif current_version.vstring.startswith('5.1'):
-        version_family = CASSANDRA_5_1
+    elif current_version.vstring.startswith('6.0'):
+        version_family = CASSANDRA_6_0
+    elif current_version.vstring.startswith('7.0'):
+        version_family = CASSANDRA_7_0
     else:
         # when this occurs, it's time to update this manifest a bit!
         raise RuntimeError("Testing upgrades from/to version %s is not supported. Please use a custom manifest (see upgrade_manifest.py)" % current_version.vstring)
@@ -213,7 +216,7 @@ indev_dse_5_1 = VersionMeta(name='indev_dse_5_1', family=DSE_5_1, variant='indev
 current_dse_5_1 = VersionMeta(name='current_dse_5_1', family=DSE_5_1, variant='current', version='5.1.52', min_proto_v=3, max_proto_v=4, java_versions=(8,)) # FIXME also support proto_v=65 ("dse-v1")
 
 indev_4_0_x = VersionMeta(name='indev_4_0_x', family=CASSANDRA_4_0, variant='indev', version='github:apache/cassandra-4.0', min_proto_v=3, max_proto_v=4, java_versions=(8,11))
-current_4_0_x = VersionMeta(name='current_4_0_x', family=CASSANDRA_4_0, variant='current', version='4.0.19', min_proto_v=4, max_proto_v=5, java_versions=(8,11))
+current_4_0_x = VersionMeta(name='current_4_0_x', family=CASSANDRA_4_0, variant='current', version='4.0.20', min_proto_v=4, max_proto_v=5, java_versions=(8,11))
 
 indev_dse_6_8 = VersionMeta(name='indev_dse_6_8', family=DSE_6_8, variant='indev', version='alias:bdp/6.8-dev', min_proto_v=3, max_proto_v=4, java_versions=(8,)) # FIXME also support proto_v=65+66 ("dse-v1" and "dse-v2")
 current_dse_6_8 = VersionMeta(name='current_dse_6_8', family=DSE_6_8, variant='current', version='6.8.67', min_proto_v=3, max_proto_v=4, java_versions=(8,)) # FIXME also support proto_v=65+66 ("dse-v1" and "dse-v2")
@@ -231,15 +234,18 @@ indev_cc5 = VersionMeta(name='indev_cc5', family=CC5, variant='indev', version='
 #indev_hcd_2_0 = VersionMeta(name='current_hcd_2_0', family=HCD_2_0, variant='indev', version='xxx', min_proto_v=4, max_proto_v=5, java_versions=(11,17,22))
 
 indev_4_1_x = VersionMeta(name='indev_4_1_x', family=CASSANDRA_4_1, variant='indev', version='github:apache/cassandra-4.1', min_proto_v=4, max_proto_v=5, java_versions=(8,11))
-current_4_1_x = VersionMeta(name='current_4_1_x', family=CASSANDRA_4_1, variant='current', version='4.1.10', min_proto_v=4, max_proto_v=5, java_versions=(8,11))
+current_4_1_x = VersionMeta(name='current_4_1_x', family=CASSANDRA_4_1, variant='current', version='4.1.11', min_proto_v=4, max_proto_v=5, java_versions=(8,11))
 
 indev_5_0_x = VersionMeta(name='indev_5_0_x', family=CASSANDRA_5_0, variant='indev', version='github:apache/cassandra-5.0', min_proto_v=4, max_proto_v=5, java_versions=(11,17))
-current_5_0_x = VersionMeta(name='current_5_0_x', family=CASSANDRA_5_0, variant='current', version='5.0.6', min_proto_v=4, max_proto_v=5, java_versions=(11,17))
+current_5_0_x = VersionMeta(name='current_5_0_x', family=CASSANDRA_5_0, variant='current', version='5.0.8', min_proto_v=4, max_proto_v=5, java_versions=(11,17))
+
+indev_6_0_x = VersionMeta(name='indev_6_0_x', family=CASSANDRA_6_0, variant='indev', version='github:apache/cassandra-6.0', min_proto_v=4, max_proto_v=5, java_versions=(11,17,21))
+current_6_0_x = VersionMeta(name='current_6_0_x', family=CASSANDRA_6_0, variant='current', version='6.0-alpha1', min_proto_v=4, max_proto_v=5, java_versions=(11,17,21))
+
 
 indev_trunk = VersionMeta(name='indev_trunk', family=TRUNK, variant='indev', version='github:apache/trunk', min_proto_v=4, max_proto_v=5, java_versions=(11,17,21))
-# TODO – add current_5_1_x when this gets uncommented (when 5.1-alpha1 is released)
-# current_5_1_x = VersionMeta(name='current_5_1_x', family=CASSANDRA_5_1, variant='current', version='5.1-alpha1', min_proto_v=4, max_proto_v=5, java_versions=(11,17))
-
+# TODO – add current_7_0_x when this gets uncommented (when 7.0-alpha1 is released)
+# current_7_0_x = VersionMeta(name='current_7_0_x', family=CASSANDRA_7_0, variant='current', version='7.0-alpha1', min_proto_v=4, max_proto_v=5, java_versions=(11,17,21))
 
 # MANIFEST maps a VersionMeta representing a line/variant to a list of other VersionMeta's representing supported upgrades
 # Note on versions: 2.0 must upgrade to 2.1. Once at 2.1 or newer, upgrade is supported to any later version, including trunk (for now).
@@ -252,13 +258,16 @@ indev_trunk = VersionMeta(name='indev_trunk', family=TRUNK, variant='indev', ver
 # they are no longer scheduled as upgrade sources.
 # TODO define new upgrade scenarios whenever Cassandra is branched
 MANIFEST = {
-    current_4_0_x:  [indev_4_0_x, indev_cc4, indev_4_1_x, indev_5_0_x, indev_cc5, indev_trunk],
-    current_4_1_x:  [indev_4_1_x, indev_5_0_x, indev_cc5, indev_trunk],
-    current_5_0_x:  [indev_5_0_x, indev_cc5, indev_trunk],
+    current_4_0_x:  [indev_4_0_x, indev_cc4, indev_4_1_x, indev_5_0_x, indev_cc5, indev_6_0_x],
+    current_4_1_x:  [indev_4_1_x, indev_5_0_x, indev_cc5, indev_6_0_x, indev_trunk],
+    current_5_0_x:  [indev_5_0_x, indev_cc5, indev_6_0_x, indev_trunk],
+# TODO uncomment when 6.0-alpha3 is released, ref CASSANDRA-11745
+#    current_6_0_x:  [indev_6_0_x, indev_trunk],
 
-    indev_4_0_x:  [indev_cc4, indev_4_1_x, indev_5_0_x, indev_cc5, indev_trunk],
-    indev_4_1_x:  [indev_5_0_x, indev_cc5, indev_trunk],
-    indev_5_0_x:  [indev_cc5, indev_trunk],
+    indev_4_0_x:  [indev_cc4, indev_4_1_x, indev_5_0_x, indev_cc5, indev_6_0_x],
+    indev_4_1_x:  [indev_5_0_x, indev_cc5, indev_6_0_x, indev_trunk],
+    indev_5_0_x:  [indev_cc5, indev_6_0_x, indev_trunk],
+    indev_6_0_x:  [indev_trunk],
 
     indev_cc4:    [indev_cc5],
     current_hcd_1: [indev_cc5],

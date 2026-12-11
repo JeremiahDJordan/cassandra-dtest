@@ -48,6 +48,7 @@ if len(config.read(os.path.expanduser('~/.cassandra-dtest'))) > 0:
 
 MAJOR_VERSION_4 = LooseVersion('4.0')
 MAJOR_VERSION_5 = LooseVersion('5.0')
+MAJOR_VERSION_6 = LooseVersion('6.0')
 
 logger = logging.getLogger(__name__)
 
@@ -158,15 +159,22 @@ class Runner(threading.Thread):
             raise self.__error
 
 
-def make_execution_profile(retry_policy=FlakyRetryPolicy(), consistency_level=ConsistencyLevel.ONE, **kwargs):
+# Use a 30s request timeout instead of the driver default of 10s.
+# For a schema change, the driver waits for all nodes to agree on the new schema before
+# the request completes, and this wait counts against the request timeout.
+# On CI agents with slow disks, a DROP or the first CREATE KEYSPACE in a new cluster can take longer than 10s.
+def make_execution_profile(retry_policy=FlakyRetryPolicy(), consistency_level=ConsistencyLevel.ONE,
+                           request_timeout=30, **kwargs):
     if 'load_balancing_policy' in kwargs:
         return ExecutionProfile(retry_policy=retry_policy,
                                 consistency_level=consistency_level,
+                                request_timeout=request_timeout,
                                 **kwargs)
     else:
         return ExecutionProfile(retry_policy=retry_policy,
                                 consistency_level=consistency_level,
                                 load_balancing_policy=RoundRobinPolicy(),
+                                request_timeout=request_timeout,
                                 **kwargs)
 
 
@@ -259,7 +267,7 @@ class Tester(object):
         for path in build_upgrade_pairs():
             if from_version.startswith(path.starting_meta.family) and to_version.startswith(path.upgrade_meta.family):
                 return None
-        pytest.fail("Upgrades from {} to {} are not supported and should not be tested".format(from_version, to_version))
+        pytest.fail(reason="Upgrades from {} to {} are not supported and should not be tested".format(from_version, to_version))
 
     def set_node_to_current_version(self, node):
         version = os.environ.get('CASSANDRA_VERSION')
@@ -289,7 +297,7 @@ class Tester(object):
         try:
             node.watch_log_for(msg, timeout=timeout, **kwargs)
         except TimeoutError:
-            pytest.fail("Log message was not seen within timeout:\n{0}".format(msg))
+            pytest.fail(reason="Log message was not seen within timeout:\n{0}".format(msg))
 
 
 def get_eager_protocol_version(cassandra_version):
@@ -559,3 +567,11 @@ def hack_legacy_parsing(node):
             fd.seek(0)
             fd.writelines(contents)
 
+def needs_cms_initialize(cluster):
+    node = cluster.nodelist()[0]
+    if node.get_cassandra_version() < MAJOR_VERSION_6:
+        return False
+
+    res = node.nodetool("cms").stdout
+    logger.debug(res)
+    return any(line.strip() == "Service State: GOSSIP" for line in res.splitlines())

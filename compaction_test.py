@@ -118,7 +118,7 @@ class TestCompaction(Tester):
         else:
             if strategy == "DateTieredCompactionStrategy":
                 strategy_string = "strategy=DateTieredCompactionStrategy,base_time_seconds=86400"  # we want a single sstable, so make sure we don't have a tiny first window
-            elif self.strategy == "UnifiedCompactionStrategy":
+            elif strategy == "UnifiedCompactionStrategy":
                 strategy_string = "strategy=UnifiedCompactionStrategy,max_sstables_to_compact=4"  # disable layout-preserving compaction which can leave more than one sstable
             else:
                 strategy_string = "strategy={}".format(strategy)
@@ -204,7 +204,7 @@ class TestCompaction(Tester):
                     assert not "Data" in afile, afile
 
         except OSError:
-            pytest.fail("Path to sstables not valid.")
+            pytest.fail(reason="Path to sstables not valid.")
 
     @pytest.mark.parametrize("strategy", ['DateTieredCompactionStrategy'])
     def test_dtcs_deletion(self, strategy):
@@ -611,9 +611,9 @@ class TestCompaction(Tester):
 
     def skip_if_not_supported(self, strategy):
         if self.cluster.version() >= '5.0' and strategy == 'DateTieredCompactionStrategy':
-            pytest.skip('DateTieredCompactionStrategy is not supported in Cassandra 5.0 and later')
+            pytest.skip(reason='DateTieredCompactionStrategy is not supported in Cassandra 5.0 and later')
         if self.cluster.version() < '5.0' and strategy == 'UnifiedCompactionStrategy':
-            pytest.skip('UnifiedCompactionStrategy is only supported in Cassandra 5.0 and later')
+            pytest.skip(reason='UnifiedCompactionStrategy is only supported in Cassandra 5.0 and later')
 
 def grep_sstables_in_each_level(node, table_name):
     output = node.nodetool('tablestats').stdout

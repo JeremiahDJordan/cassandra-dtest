@@ -1179,15 +1179,15 @@ class TestRepair(BaseRepairTest):
         cluster.populate(2).start()
         node1, node2 = cluster.nodelist()
         node2.stop(wait_other_notice=True)
-        template_path = os.path.join(os.getcwd(), 'stress_profiles/repair_wide_rows.yaml.tmpl')
+        template_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'stress_profiles', 'repair_wide_rows.yaml.tmpl')
         with open(template_path) as profile_template:
             profile = profile_template.read().replace("{{ compaction_strategy }}", compaction_strategy)
             with tempfile.NamedTemporaryFile(mode='w+') as stress_profile:
                 stress_profile.write(profile)
                 stress_profile.flush()
-                print("yaml = " + stress_profile.name)
+                logger.info(("yaml = " + stress_profile.name))
                 node1.stress(['user', 'profile=' + stress_profile.name, 'n=50', 'ops(insert=1)', 'no-warmup', '-rate', 'threads=8',
-                             '-insert', 'visits=FIXED(100K)', 'revisit=FIXED(100K)'])
+                              '-insert', 'visits=FIXED(100K)', 'revisit=FIXED(100K)'])
         node2.start(wait_for_binary_proto=True)
         node2.repair()
 

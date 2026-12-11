@@ -366,7 +366,7 @@ class TestPagingWithModifiers(BasePagingTester, PageAssertionMixin):
                 )
             else:
                 # this should not happen
-                pytest.fail("Invalid scenario configuration. Scenario is: {}".format(scenario))
+                pytest.fail(reason="Invalid scenario configuration. Scenario is: {}".format(scenario))
 
             pf = PageFetcher(future).request_all()
             assert pf.num_results_all() == scenario['expect_pgsizes']

@@ -1057,7 +1057,6 @@ CREATE OR REPLACE AGGREGATE test.average(int)
                               'system_auth', 'system_distributed', 'system_virtual_schema']
         if self.cluster.version() >= LooseVersion('5.1'):
             expected_keyspaces.append('system_cluster_metadata')
-            expected_keyspaces.append('system_metrics')
 
         node1, = self.cluster.nodelist()
         output, err = self.run_cqlsh(node1, "DESCRIBE KEYSPACES")
@@ -3107,9 +3106,9 @@ class TestCqlLogin(Tester, CqlshMixin):
             if expected_error in err_line:
                 break
         else:
-            pytest.fail("Did not find expected error '{}' in "
-                      "cqlsh stderr output: {}".format(expected_error,
-                                                       '\n'.join(err_lines)))
+            pytest.fail(reason="Did not find expected error '{}' in "
+                               "cqlsh stderr output: {}".format(expected_error,
+                                                                '\n'.join(err_lines)))
 
     def test_login_allows_bad_pass_and_continued_use(self):
         create_ks(self.session, 'ks1', 1)

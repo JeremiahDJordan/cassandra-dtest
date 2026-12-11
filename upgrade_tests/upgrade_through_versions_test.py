@@ -19,7 +19,7 @@ from queue import Empty, Full
 from cassandra import ConsistencyLevel, WriteTimeout, DriverException, OperationTimedOut
 from cassandra.query import SimpleStatement
 
-from dtest import Tester
+from dtest import Tester, needs_cms_initialize
 from tools.misc import generate_ssl_stores, new_node
 from .upgrade_manifest import (build_upgrade_pairs, jdk_compatible_steps,
                                current_4_0_x, current_4_1_x, current_5_0_x,
@@ -373,10 +373,10 @@ class TestUpgrade(Tester):
 
     def prepare(self):
         if type(self).__name__ == "TestUpgrade":
-            pytest.skip("Skip base class, only generated classes run the tests")
+            pytest.skip(reason="Skip base class, only generated classes run the tests")
 
         if len(self.test_version_metas) < 2: # need at least two versions to upgrade through - if it is less, it means that we cannot find needed JDKs for running all versions
-            pytest.skip("Skipping upgrade test, not enough versions to upgrade through: {} - see the previous messages for more information".format(metas))
+            pytest.skip(reason="Skipping upgrade test, not enough versions to upgrade through: {} - see the previous messages for more information".format(metas))
 
         logger.debug("Upgrade test beginning, setting CASSANDRA_VERSION to {}, and jdk to {}. (Prior values will be restored after test)."
               .format(self.test_version_metas[0].version, self.test_version_metas[0].java_version))
@@ -520,7 +520,7 @@ class TestUpgrade(Tester):
                 self._check_counters()
                 self._check_select_count()
 
-        if self.cluster.version() >= '5.1':
+        if needs_cms_initialize(self.cluster):
             self.cluster.nodelist()[0].nodetool("cms initialize")
         # run custom post-upgrade callables
         for call in after_upgrade_call:
@@ -608,7 +608,9 @@ class TestUpgrade(Tester):
             # Setup log4j / logback again (necessary moving from 2.0 -> 2.1):
             node.set_log_level("INFO")
             node.start(wait_other_notice=400, wait_for_binary_proto=True,
-                       jvm_args=['-Dcassandra.disable_max_protocol_auto_override=true'])  # prevent protocol capping in mixed version clusters
+                       jvm_args = ['-Dcassandra.disable_max_protocol_auto_override=true',  # prevent protocol capping in mixed version clusters
+                                   '-Dcassandra.shadow_round_timeout_millis=100'])  # gossip to construct initial ClusterMetadata will fail on the
+                                                                                    # first node as everything is down
             node.nodetool('upgradesstables -a')
 
     def _log_current_ver(self, current_version_meta):
@@ -831,7 +833,7 @@ class TestUpgrade(Tester):
             actual_num_rows = result[0][0]
             assert actual_num_rows == expected_num_rows, "SELECT COUNT(*) returned %s when expecting %s" % (actual_num_rows, expected_num_rows)
         else:
-            pytest.fail("Count query did not return")
+            pytest.fail(reason="Count query did not return")
 
 class BootstrapMixin(object):
     """

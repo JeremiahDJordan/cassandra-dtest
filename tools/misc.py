@@ -60,11 +60,20 @@ def _ssl_store_san_extension():
     succeeds in those environments too.
     """
     names = ['dns:localhost']
-    ips = ['127.0.0.1']
+    # ccm node addresses 127.0.0.1-16 (CASSANDRA-21441)
+    ips = ['127.0.0.{}'.format(i) for i in range(1, 17)]
 
     def add_ip(ip):
         if ip and ip not in ips and not ip.startswith('127.') and ip != '0.0.0.0':
             ips.append(ip)
+
+    try:
+        # the address the local hostname resolves to, even if loopback (CASSANDRA-21441)
+        local_ip = socket.gethostbyname(socket.gethostname())
+        if local_ip and local_ip not in ips:
+            ips.append(local_ip)
+    except socket.error:
+        logger.debug("Unable to resolve local hostname address for SSL SAN generation", exc_info=True)
 
     try:
         hostname = socket.gethostname()
