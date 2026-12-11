@@ -183,7 +183,7 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
         # stop the nodes, this can fail due to https://issues.apache.org/jira/browse/CASSANDRA-8220 on MacOS
         # for the tests that run against 2.0. You will need to run those in Linux.
         if self.UPGRADE_PATH.starting_meta.family in DSE_FAMILIES:
-            stop_dse_nodes_for_upgrade([node1], gently=True)
+            stop_dse_nodes_for_upgrade([node1], dse_mode=self.is_dse_mode_path(), gently=True)
         else:
             node1.drain()
             node1.stop(gently=True)

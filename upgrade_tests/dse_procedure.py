@@ -42,38 +42,64 @@ def _node_files(node, *patterns):
     return [f for p in patterns for f in glob.glob(os.path.join(node.get_path(), p), recursive=True) if os.path.isfile(f)]
 
 
-def _drain_and_stop(node, stop_args):
+def _drain_and_stop(node, stop_args, check_hints=True):
     mark = node.mark_log()
     node.drain()
     node.watch_log_for('DRAINED', from_mark=mark)
     node.stop(**stop_args)
     hints = _node_files(node, 'hints/*.hints')
-    assert not hints, 'hints left on {} after the drain: {}'.format(node.name, hints)
+    assert not (check_hints and hints), 'hints left on {} after the drain: {}'.format(node.name, hints)
 
 
-def stop_dse_nodes_for_upgrade(nodes, **stop_args):
+def stop_dse_nodes_for_upgrade(nodes, dse_mode, **stop_args):
     """
     Stops DSE nodes to start them on converged core, as the upgrade from DSE does: client requests off, their stored
-    batches replayed and their hints delivered while they are all up, then each drained and its commit log segments moved
-    aside.
+    batches replayed and their hints delivered while they are all up, then each drained. Converged core 5.0 in a DSE
+    compatibility mode (`dse_mode`) replays and deletes DSE's commit log segments, so they stay, and the drain must leave
+    no hints; otherwise the segments are moved aside.
     """
     for node in nodes:
         node.nodetool('disablebinary')
         node.nodetool('replaybatchlog')
     for node in nodes:
-        deadline = time.time() + 300
-        while 'This node does not have hints for other endpoints' not in node.nodetool('listendpointspendinghints')[0]:
-            assert time.time() < deadline, '{} still has hints to deliver after 300 s'.format(node.name)
-            time.sleep(1)
+        wait_for_dse_hints_delivered(node)
     for node in nodes:
-        mark = node.mark_log()
-        node.drain()
-        node.watch_log_for('DRAINED', from_mark=mark)
-        node.stop(**stop_args)
-        moved = os.path.join(node.get_path(), 'dse-commitlogs')
-        os.makedirs(moved, exist_ok=True)
-        for segment in glob.glob(os.path.join(node.get_path(), 'commitlogs', '*')):
-            shutil.move(segment, moved)
+        _drain_and_stop(node, stop_args, check_hints=dse_mode)
+        if not dse_mode:
+            moved = os.path.join(node.get_path(), 'dse-commitlogs')
+            os.makedirs(moved, exist_ok=True)
+            for segment in _node_files(node, 'commitlogs/*'):
+                shutil.move(segment, moved)
+
+
+def assert_no_transaction_logs(node):
+    """
+    Checks that a stopped node left no transaction log in its data directories, as the procedure does before the node
+    starts on another release.
+    """
+    txn_logs = _node_files(node, 'data*/**/*_txn_*.log')
+    assert not txn_logs, 'transaction logs left on {}: {}'.format(node.name, txn_logs)
+
+
+def wait_for_hints_files_gone(node, pattern, timeout=300):
+    """
+    Waits until the hints files of a node matching `pattern` are gone: delivered and deleted.
+    """
+    deadline = time.time() + timeout
+    while True:
+        left = _node_files(node, os.path.join('hints', pattern))
+        if not left:
+            return
+        if time.time() > deadline:
+            raise AssertionError('hints files left on {} after {} s: {}'.format(node.name, timeout, left))
+        time.sleep(1)
+
+
+def wait_for_dse_hints_delivered(node):
+    """
+    Waits until a DSE node holds no hints for any node.
+    """
+    _wait_for_hints_delivered(node, 'listendpointspendinghints', 'This node does not have hints for other endpoints')
 
 
 def wait_for_hints_delivered(node):
@@ -154,7 +180,8 @@ def stop_nodes_for_rollback_to_dse(nodes, **stop_args):
     """
     Stops converged core 5.0 nodes in a DSE compatibility mode to start them on the DSE release they came from, as the
     rollback does: client requests off and their hints delivered while they are all up, then each drained and the files
-    DSE doesn't read deleted (commit log segments, hints files, compaction controller configurations and saved caches).
+    DSE doesn't read deleted (compaction controller configurations and saved caches). The commit log segments and hints
+    files stay, as DSE replays and delivers them.
     """
     for node in nodes:
         node.nodetool('disablebinary')
@@ -162,10 +189,17 @@ def stop_nodes_for_rollback_to_dse(nodes, **stop_args):
         wait_for_hints_delivered(node)
     for node in nodes:
         _drain_and_stop(node, stop_args)
-        txn_logs = _node_files(node, 'data*/**/*_txn_*.log')
-        assert not txn_logs, 'transaction logs left on {} after the drain: {}'.format(node.name, txn_logs)
-        for f in _node_files(node, 'commitlogs/*', 'hints/*', 'metadata/*-controller-config.JSON', 'saved_caches/*'):
-            os.remove(f)
+        prepare_files_for_rollback_to_dse(node)
+
+
+def prepare_files_for_rollback_to_dse(node):
+    """
+    Checks that a stopped node in a DSE compatibility mode left no transaction log, and deletes the files DSE doesn't
+    read, as the rollback does after a drain or a crash.
+    """
+    assert_no_transaction_logs(node)
+    for f in _node_files(node, 'metadata/*-controller-config.JSON', 'saved_caches/*'):
+        os.remove(f)
 
 
 def dse_snitch_location(cluster, node):

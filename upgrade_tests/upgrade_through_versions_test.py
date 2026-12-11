@@ -621,7 +621,7 @@ class TestUpgrade(Tester):
         self.install_nodetool_legacy_parsing()
         if self.test_version_metas[0].family in DSE_FAMILIES:
             logger.debug('Shutting down nodes: ' + ', '.join(node.name for node in nodes))
-            stop_dse_nodes_for_upgrade(nodes, wait_other_notice=False)
+            stop_dse_nodes_for_upgrade(nodes, dse_mode=self.is_dse_mode_path(), wait_other_notice=False)
         else:
             for node in nodes:
                 logger.debug('Shutting down node: ' + node.name)

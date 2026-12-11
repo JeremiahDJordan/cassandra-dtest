@@ -294,7 +294,7 @@ class TestDowngrade(Tester):
         self.reinit_cluster_for_family(starting_meta)
         for node in nodes or self.cluster.nodelist():
             if from_dse:
-                stop_dse_nodes_for_upgrade([node], wait_other_notice=False)
+                stop_dse_nodes_for_upgrade([node], dse_mode=True, wait_other_notice=False)
                 old_conf = node.get_conf_dir()
                 node.__class__ = self.cluster.getNodeClass()
                 if not os.path.exists(node.get_conf_dir()):
