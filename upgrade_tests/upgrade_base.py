@@ -11,8 +11,8 @@ from abc import ABCMeta
 
 from ccmlib.common import get_available_jdk_versions, get_jdk_version_int, get_version_from_build, is_win, update_java_version
 
-from .dse_procedure import dse_to_cc4_ignore_log_patterns, set_dse_nodesync
-from .upgrade_manifest import CASSANDRA_4_0, HCD_1, get_cluster_class, upgrade_options
+from .dse_procedure import dse_to_cc4_ignore_log_patterns, set_dse_nodesync, stop_dse_nodes_for_upgrade
+from .upgrade_manifest import CASSANDRA_4_0, DSE_FAMILIES, HCD_1, get_cluster_class, upgrade_options
 
 from dtest import Tester, create_ks
 
@@ -179,8 +179,11 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
 
         # stop the nodes, this can fail due to https://issues.apache.org/jira/browse/CASSANDRA-8220 on MacOS
         # for the tests that run against 2.0. You will need to run those in Linux.
-        node1.drain()
-        node1.stop(gently=True)
+        if self.UPGRADE_PATH.starting_meta.family in DSE_FAMILIES:
+            stop_dse_nodes_for_upgrade([node1], gently=True)
+        else:
+            node1.drain()
+            node1.stop(gently=True)
 
         # Ignore errors before upgrade on Windows
         # We ignore errors from 2.1, because windows 2.1

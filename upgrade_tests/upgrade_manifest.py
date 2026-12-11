@@ -54,10 +54,13 @@ DSE_6_9 = '4.0.0-DSE69'
 DSE_6_9_RE = re.compile(r'^4\.0\.0\.69\d+$')
 
 
+DSE_FAMILIES = (DSE_5_1, DSE_6_8, DSE_6_9)
+
+
 RUN_STATIC_UPGRADE_MATRIX = os.environ.get('RUN_STATIC_UPGRADE_MATRIX', '').lower() in ('yes', 'true')
 
 def get_cluster_class(family):
-    if family in (DSE_5_1, DSE_6_8, DSE_6_9):
+    if family in DSE_FAMILIES:
         return DseCluster
     elif family in (HCD_2,):
         return HcdCluster
@@ -250,8 +253,8 @@ current_4_0_x = VersionMeta(name='current_4_0_x', family=CASSANDRA_4_0, variant=
 
 indev_dse_6_8 = VersionMeta(name='indev_dse_6_8', family=DSE_6_8, variant='indev', version='alias:bdp/6.8-dev', min_proto_v=3, max_proto_v=4, java_versions=(8,)) # FIXME also support proto_v=65+66 ("dse-v1" and "dse-v2")
 current_dse_6_8 = VersionMeta(name='current_dse_6_8', family=DSE_6_8, variant='current', version='6.8.67', min_proto_v=3, max_proto_v=4, java_versions=(8,)) # FIXME also support proto_v=65+66 ("dse-v1" and "dse-v2")
-indev_dse_6_9 = VersionMeta(name='indev_dse_6_9', family=DSE_6_8, variant='indev', version='alias:bdp/6.9-dev', min_proto_v=3, max_proto_v=4, java_versions=(11,)) # FIXME also support proto_v=65+66 ("dse-v1" and "dse-v2")
-current_dse_6_9 = VersionMeta(name='current_dse_6_9', family=DSE_6_8, variant='current', version='6.9.27', min_proto_v=3, max_proto_v=4, java_versions=(11,)) # FIXME also support proto_v=65+66 ("dse-v1" and "dse-v2")
+indev_dse_6_9 = VersionMeta(name='indev_dse_6_9', family=DSE_6_9, variant='indev', version='alias:bdp/6.9-dev', min_proto_v=3, max_proto_v=4, java_versions=(11,)) # FIXME also support proto_v=65+66 ("dse-v1" and "dse-v2")
+current_dse_6_9 = VersionMeta(name='current_dse_6_9', family=DSE_6_9, variant='current', version='6.9.27', min_proto_v=3, max_proto_v=4, java_versions=(11,)) # FIXME also support proto_v=65+66 ("dse-v1" and "dse-v2")
 
 indev_cc4 = VersionMeta(name='indev_cc4', family=CC4, variant='indev', version='github:datastax/main-4.0', min_proto_v=3, max_proto_v=4, java_versions=(11,))
 # TODO - HCD-128
