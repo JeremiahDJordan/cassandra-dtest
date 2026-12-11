@@ -18,7 +18,7 @@ from cassandra.query import BatchStatement, BatchType, SimpleStatement
 from dtest import Tester
 from tools.assertions import assert_all, assert_one
 from tools.misc import generate_ssl_stores
-from .dse_procedure import (dse_snitch_location, set_dse_internode_ssl, set_dse_location,
+from .dse_procedure import (dse_snitch_location, set_dse_internode_ssl, set_dse_location, set_dse_nodesync,
                             stop_dse_node_for_upgrade, stop_node_for_rollback_to_dse)
 from .upgrade_manifest import (build_downgrade_pairs,
                                CC4, CC5, DSE_6_9, DSE_FAMILIES, HCD_1, HCD_2,
@@ -77,6 +77,7 @@ class TestDowngrade(Tester):
             logger.info("changing cluster type to {} (from {} bc {})".format(meta_family_class, self.cluster.__class__, meta))
             self.cluster.__class__ = meta_family_class
             self.cluster._cassandra_version = self.cluster.dse_username = self.cluster.dse_password = self.cluster.opscenter = None
+            set_dse_nodesync(self.cluster, meta.family)
             return True
         return False
 
