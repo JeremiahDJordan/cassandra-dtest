@@ -21,8 +21,8 @@ from cassandra.query import SimpleStatement
 
 from dtest import Tester, needs_cms_initialize
 from tools.misc import generate_ssl_stores, new_node
-from .dse_procedure import (dse_snitch_location, dse_to_cc4_ignore_log_patterns, set_dse_internode_ssl, set_dse_location,
-                            set_dse_nodesync, stop_dse_nodes_for_upgrade)
+from .dse_procedure import (dse_snitch_location, dse_to_cc4_ignore_log_patterns, restore_environment, set_dse_internode_ssl,
+                            set_dse_location, set_dse_nodesync, stop_dse_nodes_for_upgrade, use_dse_51_jdk)
 from .upgrade_manifest import (build_upgrade_pairs, jdk_compatible_steps,
                                current_4_0_x, current_4_1_x, current_5_0_x,
                                indev_trunk,
@@ -340,6 +340,7 @@ class TestUpgrade(Tester):
     """
     test_version_metas = None  # set on init to know which versions to use
     subprocs = None  # holds any subprocesses, for status checking and cleanup
+    saved_environment = None
     extra_config = None  # holds a non-mutable structure that can be cast as dict()
 
     @pytest.fixture(autouse=True)
@@ -365,6 +366,11 @@ class TestUpgrade(Tester):
         )
         fixture_dtest_setup.ignore_log_patterns = dse_to_cc4_ignore_log_patterns(self.test_version_metas)
 
+    @pytest.fixture(autouse=True)
+    def fixture_restore_environment(self):
+        yield
+        restore_environment(self.saved_environment)
+
     def reinit_cluster_for_family(self, meta):
         meta_family_class = get_cluster_class(meta.family)
         if self.cluster.__class__ != meta_family_class:
@@ -386,6 +392,7 @@ class TestUpgrade(Tester):
               .format(self.test_version_metas[0].version, self.test_version_metas[0].java_version))
         cluster = self.cluster
         self.reinit_cluster_for_family(self.test_version_metas[0])
+        self.saved_environment = use_dse_51_jdk(self.test_version_metas[0])
         cluster.set_install_dir(version=self.test_version_metas[0].version)
         self.install_nodetool_legacy_parsing()
         self.fixture_dtest_setup.reinitialize_cluster_for_different_version()
