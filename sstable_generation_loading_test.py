@@ -1,4 +1,5 @@
 import os
+import platform
 import subprocess
 import time
 import distutils.dir_util
@@ -164,6 +165,12 @@ class BaseSStableLoaderTester(Tester):
 
         for compression_option in (pre_compression, post_compression):
             assert compression_option in (None, 'Snappy', 'Deflate')
+
+        # The snappy-java of Cassandra up to 3.0.29 and 3.11.16 has no native library for aarch64
+        if self.upgrade_from and pre_compression == 'Snappy' and platform.machine() in ('aarch64', 'arm64'):
+            upgrade_from = LooseVersion(self.upgrade_from)
+            if upgrade_from < LooseVersion('3.0.30') or LooseVersion('3.1') <= upgrade_from < LooseVersion('3.11.17'):
+                pytest.skip(reason="Snappy compression doesn't work in Cassandra {} on aarch64".format(self.upgrade_from))
 
         logger.debug("Testing sstableloader with pre_compression=%s and post_compression=%s" % (pre_compression, post_compression))
         if self.upgrade_from:
