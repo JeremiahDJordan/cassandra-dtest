@@ -58,6 +58,8 @@ class BaseReplaceAddressTest(Tester):
         self.cluster.set_batch_commitlog(enabled=True, use_batch_window = self.cluster.version() < '5.0')
         self.query_node = self.cluster.nodelist()[0]
         self.replaced_node = self.cluster.nodelist()[-1]
+        # a rerun of a failed test runs on the same test instance, which still has the previous run's replacement node
+        self.replacement_node = None
 
         self.cluster.seeds.remove(self.replaced_node)
 
