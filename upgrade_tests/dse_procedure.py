@@ -15,6 +15,30 @@ GOSSIPING_PROPERTY_FILE_SNITCH = 'org.apache.cassandra.locator.GossipingProperty
 DSE_CC4_FIRST_HANDSHAKE_ERROR = r'Peer /?[0-9.]+(:\d+)? has a version \(102\) that is incompatible with the version this node can handle'
 
 
+def _wait_for_hints_delivered(node, command, none_left, timeout=300):
+    deadline = time.time() + timeout
+    while True:
+        out = node.nodetool(command)[0]
+        if none_left in out:
+            return
+        if time.time() > deadline:
+            raise AssertionError('{} still has hints to deliver after {} s:\n{}'.format(node.name, timeout, out))
+        time.sleep(1)
+
+
+def _node_files(node, *patterns):
+    return [f for p in patterns for f in glob.glob(os.path.join(node.get_path(), p), recursive=True) if os.path.isfile(f)]
+
+
+def _drain_and_stop(node, stop_args):
+    mark = node.mark_log()
+    node.drain()
+    node.watch_log_for('DRAINED', from_mark=mark)
+    node.stop(**stop_args)
+    hints = _node_files(node, 'hints/*.hints')
+    assert not hints, 'hints left on {} after the drain: {}'.format(node.name, hints)
+
+
 def stop_dse_nodes_for_upgrade(nodes, **stop_args):
     """
     Stops DSE nodes to start them on converged core, as the upgrade from DSE does: client requests off, their stored
@@ -38,6 +62,21 @@ def stop_dse_nodes_for_upgrade(nodes, **stop_args):
         os.makedirs(moved, exist_ok=True)
         for segment in glob.glob(os.path.join(node.get_path(), 'commitlogs', '*')):
             shutil.move(segment, moved)
+
+
+def stop_node_for_rollback_to_dse(node, **stop_args):
+    """
+    Stops a converged core 5.0 node in a DSE compatibility mode to start it on the DSE release it came from, as the
+    rollback does: client requests off, its hints delivered, drained, and the files DSE doesn't read deleted (commit log
+    segments, hints files, compaction controller configurations and saved caches).
+    """
+    node.nodetool('disablebinary')
+    _wait_for_hints_delivered(node, 'listpendinghints', 'This node does not have any pending hints')
+    _drain_and_stop(node, stop_args)
+    txn_logs = _node_files(node, 'data*/**/*_txn_*.log')
+    assert not txn_logs, 'transaction logs left on {} after the drain: {}'.format(node.name, txn_logs)
+    for f in _node_files(node, 'commitlogs/*', 'hints/*', 'metadata/*-controller-config.JSON', 'saved_caches/*'):
+        os.remove(f)
 
 
 def dse_snitch_location(cluster, node):
