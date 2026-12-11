@@ -68,11 +68,6 @@ def default_ignore_log_patterns():
             ]
 
 
-def old_version_ignore_log_patterns():
-    # older versions log a client connection reset with the exception on its own line, which the defaults don't match
-    return [r'Unknown exception in client networking(\\n|\s)java\.io\.IOException: Connection reset by peer']
-
-
 class DTestSetup(object):
     def __init__(self, dtest_config=None, setup_overrides=None, cluster_name="test"):
         self.dtest_config = dtest_config
@@ -84,8 +79,6 @@ class DTestSetup(object):
         self.replacement_node = None
         self.allow_log_errors = False
         self.connections = []
-        # node name -> end of the node's log written on the starting version of an upgrade test, None while it runs it
-        self.old_version_log_ends = {}
 
         self.log_saved_dir = "logs"
         try:
@@ -101,15 +94,6 @@ class DTestSetup(object):
         self.jvm_args = []
         self.create_cluster_func = None
         self.iterations = 0
-
-    def track_old_version_nodes(self):
-        for node in self.cluster.nodelist():
-            self.old_version_log_ends.setdefault(node.name, None)
-
-    def mark_upgraded(self, node):
-        """Call once the node has stopped on the starting version, before it starts on the new one."""
-        if self.old_version_log_ends.get(node.name, 0) is None:
-            self.old_version_log_ends[node.name] = node.mark_log()
 
     def install_legacy_parsing(self, node):
         hack_legacy_parsing(node)

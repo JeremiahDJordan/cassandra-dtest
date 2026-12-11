@@ -23,7 +23,7 @@ from psutil import virtual_memory
 
 from dtest import running_in_docker, cleanup_docker_environment_before_test_execution
 from dtest_config import DTestConfig
-from dtest_setup import DTestSetup, old_version_ignore_log_patterns
+from dtest_setup import DTestSetup
 from dtest_setup_overrides import DTestSetupOverrides
 from upgrade_tests import upgrade_manifest
 
@@ -237,11 +237,11 @@ def fixture_log_test_name_and_date(request, fixture_logging_setup):
     logger.info("Starting execution of %s at %s" % (request.node.name, str(datetime.now())))
 
 
-def _filter_errors(dtest_setup, errors, extra_patterns=()):
+def _filter_errors(dtest_setup, errors):
     """Filter errors, removing those that match ignore_log_patterns in the current DTestSetup"""
     for e in errors:
         e = repr(e)
-        for pattern in list(dtest_setup.ignore_log_patterns) + list(extra_patterns):
+        for pattern in dtest_setup.ignore_log_patterns:
             if re.search(pattern, e) or re.search(pattern, e.replace('\n', ' ')):
                 break
         else:
@@ -253,16 +253,7 @@ def check_logs_for_errors(dtest_setup):
     for node in dtest_setup.cluster.nodelist():
         if not os.path.exists(node.logfilename()):
             continue
-        errors = ['\n'.join(msg) for msg in node.grep_log_for_errors()]
-        if node.name in dtest_setup.old_version_log_ends:
-            old_end = dtest_setup.old_version_log_ends[node.name]
-            new_count = 0 if old_end is None else \
-                len(node.grep_log_for_errors_from(seek_start=max(old_end, getattr(node, 'error_mark', 0))))
-            old_errors, errors = errors[:len(errors) - new_count], errors[len(errors) - new_count:]
-            errors = list(_filter_errors(dtest_setup, old_errors, old_version_ignore_log_patterns())) + \
-                     list(_filter_errors(dtest_setup, errors))
-        else:
-            errors = list(_filter_errors(dtest_setup, errors))
+        errors = list(_filter_errors(dtest_setup, ['\n'.join(msg) for msg in node.grep_log_for_errors()]))
         if len(errors) != 0:
             for error in errors:
                 if isinstance(error, (bytes, bytearray)):
