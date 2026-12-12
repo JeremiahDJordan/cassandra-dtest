@@ -5739,8 +5739,9 @@ class TestCQL(UpgradeTester):
         Test that creates and populate a simple materialized view.
         @jira_ticket CASSANDRA-13382
         """
-        # DSE has views on and no option for them
-        cursor = self.prepare(extra_config_options=None if self.is_dse_mode_path() else {'enable_materialized_views': 'true'})
+        # DSE has views on and no option for them; the upgraded node only checks the option when a view is created
+        cursor = self.prepare(extra_config_options=None if self.UPGRADE_PATH.starting_meta.family in DSE_FAMILIES
+                              else {'enable_materialized_views': 'true'})
 
         cursor.execute("CREATE KEYSPACE foo WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}")
         cursor.execute("CREATE TABLE foo.test1 (k int, t int, v int, PRIMARY KEY(k, t))")
