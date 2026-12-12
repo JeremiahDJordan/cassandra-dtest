@@ -1,5 +1,6 @@
 import glob
 import json
+import logging
 import os
 import re
 import shutil
@@ -11,6 +12,8 @@ from ccmlib.dse.dse_cluster import DseCluster
 from ccmlib.dse.dse_node import DseNode
 
 from .upgrade_manifest import CC4, DSE_5_1, DSE_6_8, DSE_6_9
+
+logger = logging.getLogger(__name__)
 
 GOSSIPING_PROPERTY_FILE_SNITCH = 'org.apache.cassandra.locator.GossipingPropertyFileSnitch'
 # converged core 4.0 opens its first connection to a DSE peer at messaging version 102, which DSE refuses with this
@@ -38,16 +41,27 @@ DSE_AUTH_CLASSES = {'authenticator': 'com.datastax.bdp.cassandra.auth.DseAuthent
 CASSANDRA_AUTH_CLASSES = {'authenticator': 'PasswordAuthenticator',
                           'authorizer': 'CassandraAuthorizer',
                           'role_manager': 'CassandraRoleManager'}
+# the address of a node a DSE node holds hints for, in a row of `nodetool listendpointspendinghints`: its IP, or Unknown
+PENDING_HINTS_ADDRESS = re.compile(r'^[0-9a-f-]{36}\s+(?:\S*/)?(\S+)\s', re.M)
 
 
-def _wait_for_hints_delivered(node, command, none_left, timeout=300):
+def _wait_for_hints_delivered(node, command, none_left, timeout=300, undeliverable={}):
     deadline = time.time() + timeout
+    waiting = False
     while True:
         out = node.nodetool(command)[0]
         if none_left in out:
             return
+        targets = set(PENDING_HINTS_ADDRESS.findall(out))
+        if targets and targets <= undeliverable.keys():
+            logger.info('Not waiting for {} to deliver its hints for {}: it cannot deliver them before its upgrade'
+                        .format(node.name, ', '.join(undeliverable[address] for address in sorted(targets))))
+            return
         if time.time() > deadline:
             raise AssertionError('{} still has hints to deliver after {} s:\n{}'.format(node.name, timeout, out))
+        if not waiting:
+            logger.info('Waiting for {} to deliver its hints:\n{}'.format(node.name, out))
+            waiting = True
         time.sleep(1)
 
 
@@ -69,13 +83,18 @@ def stop_dse_nodes_for_upgrade(nodes, dse_mode, **stop_args):
     Stops DSE nodes to start them on converged core, as the upgrade from DSE does: client requests off, their stored
     batches replayed and their hints delivered while they are all up, then each drained. Converged core 5.0 in a DSE
     compatibility mode (`dse_mode`) replays and deletes DSE's commit log segments, so they stay, and the drain must leave
-    no hints; otherwise the segments are moved aside.
+    no hints; otherwise the segments are moved aside. DSE 5.1 delivers hints only to nodes of its schema version, which a
+    node upgraded to converged core 4.0 never has, so a DSE 5.1 node keeps its hints for those nodes.
     """
     for node in nodes:
         node.nodetool('disablebinary')
         node.nodetool('replaybatchlog')
     for node in nodes:
-        wait_for_dse_hints_delivered(node)
+        if not dse_mode and node.get_cassandra_version() < '4.0':
+            upgraded = {peer.address(): peer.name for peer in node.cluster.nodelist() if not isinstance(peer, DseNode)}
+            wait_for_dse_hints_delivered(node, undeliverable=upgraded)
+        else:
+            wait_for_dse_hints_delivered(node)
     for node in nodes:
         _drain_and_stop(node, stop_args, check_hints=dse_mode)
         if not dse_mode:
@@ -108,11 +127,13 @@ def wait_for_hints_files_gone(node, pattern, timeout=300):
         time.sleep(1)
 
 
-def wait_for_dse_hints_delivered(node):
+def wait_for_dse_hints_delivered(node, undeliverable={}):
     """
-    Waits until a DSE node holds no hints for any node.
+    Waits until a DSE node holds no hints for any node, or only for nodes of `undeliverable`, a dict of node names by
+    address.
     """
-    _wait_for_hints_delivered(node, 'listendpointspendinghints', 'This node does not have hints for other endpoints')
+    _wait_for_hints_delivered(node, 'listendpointspendinghints', 'This node does not have hints for other endpoints',
+                              undeliverable=undeliverable)
 
 
 def wait_for_hints_delivered(node):
