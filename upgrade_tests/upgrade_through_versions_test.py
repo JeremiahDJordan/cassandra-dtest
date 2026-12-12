@@ -654,8 +654,7 @@ class TestUpgrade(Tester):
                 # only clusters starting from <5.0 will have enable_scripted_user_defined_functions=true
                 node.set_configuration_options({'enable_scripted_user_defined_functions': 'false'})
             self._set_upgrade_options(node, version_meta)
-            if self.is_dse_mode_path():
-                set_dse_location(node, self.dse_location)
+            set_dse_location(node, self.dse_location)
 
         # hacky? yes. We could probably extend ccm to allow this publicly.
         # the topology file needs to be written before any nodes are started
@@ -939,8 +938,7 @@ class BootstrapMixin(object):
 
         if nnode.get_cassandra_version() >= '4.2' or nnode.is_converged_core():
             nnode.set_configuration_options({'enable_scripted_user_defined_functions': 'false'})
-        if self.is_dse_mode_path():
-            set_dse_location(nnode, self.dse_location)
+        set_dse_location(nnode, self.dse_location)
 
         nnode.start(use_jna=True, wait_other_notice=240, wait_for_binary_proto=True)
         self._write_values()
