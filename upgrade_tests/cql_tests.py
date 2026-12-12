@@ -1,12 +1,14 @@
 import itertools
 import math
 import random
+import re
 import struct
 import time
 import pytest
 import logging
 
 from collections import OrderedDict
+from ccmlib.node import NodeError
 from ccmlib.version import LooseVersion
 from uuid import UUID, uuid4
 
@@ -25,11 +27,12 @@ from thrift_bindings.thrift010.ttypes import (CfDef, Column, ColumnDef,
                                         SliceRange)
 from thrift_test import get_thrift_client
 from tools.assertions import (assert_all, assert_invalid, assert_length_equal,
-                              assert_none, assert_one, assert_row_count)
+                              assert_none, assert_not_running, assert_one, assert_row_count)
 from tools.data import rows_to_list
-from tools.misc import add_skip
+from tools.misc import add_skip, retry_till_success
 from .upgrade_base import UpgradeTester
-from .upgrade_manifest import build_upgrade_pairs, CASSANDRA_4_0, CASSANDRA_4_1, CC4, DSE_FAMILIES, RUN_STATIC_UPGRADE_MATRIX
+from .upgrade_manifest import (build_upgrade_pairs, CASSANDRA_4_0, CASSANDRA_4_1, CC4, DSE_6_8, DSE_6_9, DSE_FAMILIES,
+                               RUN_STATIC_UPGRADE_MATRIX)
 
 
 since = pytest.mark.since
@@ -5739,7 +5742,7 @@ class TestCQL(UpgradeTester):
         Test that creates and populate a simple materialized view.
         @jira_ticket CASSANDRA-13382
         """
-        # DSE has views on and no option for them; the upgraded node only checks the option when a view is created
+        # DSE has views on and no option for them; an upgraded node checks it only when a view is created
         cursor = self.prepare(extra_config_options=None if self.UPGRADE_PATH.starting_meta.family in DSE_FAMILIES
                               else {'enable_materialized_views': 'true'})
 
@@ -5747,27 +5750,78 @@ class TestCQL(UpgradeTester):
         cursor.execute("CREATE TABLE foo.test1 (k int, t int, v int, PRIMARY KEY(k, t))")
 
         if self.starting_version_is_40_or_greater():
-            cursor.execute("""
+            create_view = """
                 CREATE MATERIALIZED VIEW foo.view1
                 AS SELECT * FROM foo.test1
                 WHERE k IS NOT NULL AND v IS NOT NULL AND t IS NOT NULL
                 PRIMARY KEY (k, v, t)
-            """)
+            """
         else:
-            cursor.execute("""
+            create_view = """
                 CREATE MATERIALIZED VIEW foo.view1
                 AS SELECT * FROM foo.test1
                 WHERE v IS NOT NULL AND t IS NOT NULL
                 PRIMARY KEY (k, v, t)
-            """)
+            """
+        cursor.execute(create_view)
 
         for i in range(0, 10):
             cursor.execute("INSERT INTO foo.test1(k, t, v) VALUES (0, %d, %d)" % (i, 10 - i - 1))
 
-        for is_upgraded, cursor in self.do_upgrade(cursor):
-            logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            assert_all(cursor, "SELECT v, t FROM foo.view1 WHERE k = 0", [[i, 10 - i - 1] for i in range(0, 10)])
+        # converged core 4.0 doesn't read views created on DSE 6.7 or later: they are dropped on DSE before the first
+        # node is upgraded and created again once every node runs converged core 4.0
+        recreated = self._is_dse_6_to_cc4()
+        if recreated:
+            cursor.execute("DROP MATERIALIZED VIEW foo.view1")
 
+        views_option = {'enable_materialized_views': 'true'} if recreated else None
+        for is_upgraded, cursor in self.do_upgrade(cursor, extra_config_options=views_option):
+            logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
+            if recreated:
+                assert_all(cursor, "SELECT t, v FROM foo.test1 WHERE k = 0", [[i, 10 - i - 1] for i in range(0, 10)])
+            else:
+                assert_all(cursor, "SELECT v, t FROM foo.view1 WHERE k = 0", [[i, 10 - i - 1] for i in range(0, 10)])
+
+        if recreated:
+            self.upgrade_remaining_nodes(extra_config_options=views_option)
+            cursor = self.patient_exclusive_cql_connection(self.cluster.nodelist()[-1], protocol_version=self.protocol_version)
+            cursor.execute(create_view)
+            retry_till_success(assert_all, cursor, "SELECT v, t FROM foo.view1 WHERE k = 0", [[i, 10 - i - 1] for i in range(0, 10)],
+                               bypassed_exception=AssertionError)
+
+    def test_materialized_view_from_dse_6_refused(self):
+        """
+        A node upgraded from DSE 6.8 or 6.9 to converged core 4.0 doesn't start while the schema has a view created on
+        DSE, naming the view.
+        """
+        if not self._is_dse_6_to_cc4():
+            pytest.skip('only views created on DSE 6.7 or later are refused')
+        refusal = ("This node doesn't start with materialized views created on DSE 6.7 or later, whose hidden columns this "
+                   "release doesn't read; drop them before the upgrade, on DSE or the earlier release, and create them again "
+                   "once every node runs this release: foo.view1")
+        self.fixture_dtest_setup.ignore_log_patterns = [re.escape(refusal)]
+        cursor = self.prepare()
+        cursor.execute("CREATE KEYSPACE foo WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}")
+        cursor.execute("CREATE TABLE foo.test1 (k int, t int, v int, PRIMARY KEY(k, t))")
+        cursor.execute("CREATE MATERIALIZED VIEW foo.view1 AS SELECT * FROM foo.test1 "
+                       "WHERE k IS NOT NULL AND v IS NOT NULL AND t IS NOT NULL PRIMARY KEY (k, v, t)")
+        for i in range(0, 10):
+            cursor.execute("INSERT INTO foo.test1(k, t, v) VALUES (0, %d, %d)" % (i, 10 - i - 1))
+        cursor.cluster.shutdown()
+
+        node1 = self.cluster.nodelist()[0]
+        self.upgrade_node(node1, start=False)
+        mark = node1.mark_log()
+        try:
+            node1.start(wait_other_notice=False, wait_for_binary_proto=False)
+        except NodeError:
+            # the node can exit before ccm sees it running
+            pass
+        node1.watch_log_for(re.escape(refusal), from_mark=mark, timeout=300)
+        assert_not_running(node1)
+
+    def _is_dse_6_to_cc4(self):
+        return self.UPGRADE_PATH.starting_meta.family in (DSE_6_8, DSE_6_9) and self.UPGRADE_PATH.upgrade_meta.family == CC4
 
 topology_specs = [
     {'NODES': 3,

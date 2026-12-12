@@ -172,69 +172,19 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
 
         return session
 
-    def do_upgrade(self, session, use_thrift=False, return_nodes=False, **kwargs):
+    def do_upgrade(self, session, use_thrift=False, return_nodes=False, extra_config_options=None, **kwargs):
         """
         Upgrades the first node in the cluster and returns a list of
         (is_upgraded, Session) tuples.  If `is_upgraded` is true, the
         Session is connected to the upgraded node. If `return_nodes`
         is True, a tuple of (is_upgraded, Session, Node) will be
-        returned instead.
+        returned instead. `extra_config_options` are set on the upgraded node.
         """
         session.cluster.shutdown()
         self.install_nodetool_legacy_parsing()
         node1 = self.cluster.nodelist()[0]
         node2 = self.cluster.nodelist()[1]
-
-        # stop the nodes, this can fail due to https://issues.apache.org/jira/browse/CASSANDRA-8220 on MacOS
-        # for the tests that run against 2.0. You will need to run those in Linux.
-        if self.UPGRADE_PATH.starting_meta.family in DSE_FAMILIES:
-            stop_dse_nodes_for_upgrade([node1], dse_mode=self.is_dse_mode_path(), gently=True)
-        else:
-            node1.drain()
-            node1.stop(gently=True)
-
-        # Ignore errors before upgrade on Windows
-        # We ignore errors from 2.1, because windows 2.1
-        # support is only beta. There are frequent log errors,
-        # related to filesystem interactions that are a direct result
-        # of the lack of full functionality on 2.1 Windows, and we dont
-        # want these to pollute our results.
-        if is_win() and self.cluster.version() <= '2.2':
-            node1.mark_log_for_errors()
-
-        logger.debug('upgrading node1 to {}'.format(self.UPGRADE_PATH.upgrade_version))
-
-        if self.reinit_cluster_for_family(self.UPGRADE_PATH.upgrade_meta):
-            old_conf = node1.get_conf_dir()
-            node1.__class__ = self.cluster.getNodeClass()
-            shutil.copytree(old_conf, node1.get_conf_dir())
-
-        node1.set_install_dir(version=self.UPGRADE_PATH.upgrade_version)
-        self.install_legacy_parsing(node1)
-        if self.is_dse_mode_path():
-            set_jvm_options([node1])
-
-        # this is a bandaid; after refactoring, upgrades should account for protocol version
-        new_version_from_build = get_version_from_build(node1.get_install_dir())
-
-        # Check if a since annotation with a max_version was set on this test.
-        # The since decorator can only check the starting version of the upgrade,
-        # so here we check to new version of the upgrade as well.
-        if hasattr(self, 'max_version') and self.max_version is not None and new_version_from_build >= self.max_version:
-            pytest.skip(reason="Skipping test, new version {} is equal to or higher than "
-                               "max version {}".format(new_version_from_build, self.max_version))
-
-        if (new_version_from_build >= '3' and self.protocol_version is not None and self.protocol_version < 3):
-            pytest.skip(reason='Protocol version {} incompatible '
-                               'with Cassandra version {}'.format(self.protocol_version, new_version_from_build))
-        node1.set_log_level(logging.getLevelName(logging.root.level))
-        node1.set_configuration_options(values={'internode_compression': 'none'})
-        node1.set_configuration_options(values=upgrade_options(self.UPGRADE_PATH.starting_meta, self.UPGRADE_PATH.upgrade_meta))
-
-        if use_thrift and node1.get_cassandra_version() < '4':
-            node1.set_configuration_options(values={'start_rpc': 'true'})
-
-        node1.start(wait_for_binary_proto=True)
+        new_version_from_build = self.upgrade_node(node1, use_thrift, extra_config_options=extra_config_options)
 
         logger.info("node1 started on {}, connecting with protocol_version: {}; cl: ".format(new_version_from_build, self.protocol_version, self.CL))
         sessions_and_meta = []
@@ -269,6 +219,74 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
         for s in sessions_and_meta:
             time.sleep(5)
             yield s
+
+    def upgrade_node(self, node, use_thrift=False, extra_config_options=None, start=True):
+        """
+        Stops `node` as the upgrade path's procedure does, sets it up on the upgrade version and, if `start`, starts it.
+        Returns the version of its new build.
+        """
+        # stop the nodes, this can fail due to https://issues.apache.org/jira/browse/CASSANDRA-8220 on MacOS
+        # for the tests that run against 2.0. You will need to run those in Linux.
+        if self.UPGRADE_PATH.starting_meta.family in DSE_FAMILIES:
+            stop_dse_nodes_for_upgrade([node], dse_mode=self.is_dse_mode_path(), gently=True)
+        else:
+            node.drain()
+            node.stop(gently=True)
+
+        # Ignore errors before upgrade on Windows
+        # We ignore errors from 2.1, because windows 2.1
+        # support is only beta. There are frequent log errors,
+        # related to filesystem interactions that are a direct result
+        # of the lack of full functionality on 2.1 Windows, and we dont
+        # want these to pollute our results.
+        if is_win() and self.cluster.version() <= '2.2':
+            node.mark_log_for_errors()
+
+        logger.debug('upgrading {} to {}'.format(node.name, self.UPGRADE_PATH.upgrade_version))
+
+        self.reinit_cluster_for_family(self.UPGRADE_PATH.upgrade_meta)
+        if node.__class__ != self.cluster.getNodeClass():
+            old_conf = node.get_conf_dir()
+            node.__class__ = self.cluster.getNodeClass()
+            shutil.copytree(old_conf, node.get_conf_dir())
+
+        node.set_install_dir(version=self.UPGRADE_PATH.upgrade_version)
+        self.install_legacy_parsing(node)
+        if self.is_dse_mode_path():
+            set_jvm_options([node])
+
+        # this is a bandaid; after refactoring, upgrades should account for protocol version
+        new_version_from_build = get_version_from_build(node.get_install_dir())
+
+        # Check if a since annotation with a max_version was set on this test.
+        # The since decorator can only check the starting version of the upgrade,
+        # so here we check to new version of the upgrade as well.
+        if hasattr(self, 'max_version') and self.max_version is not None and new_version_from_build >= self.max_version:
+            pytest.skip(reason="Skipping test, new version {} is equal to or higher than "
+                               "max version {}".format(new_version_from_build, self.max_version))
+
+        if (new_version_from_build >= '3' and self.protocol_version is not None and self.protocol_version < 3):
+            pytest.skip(reason='Protocol version {} incompatible '
+                               'with Cassandra version {}'.format(self.protocol_version, new_version_from_build))
+        node.set_log_level(logging.getLevelName(logging.root.level))
+        node.set_configuration_options(values={'internode_compression': 'none'})
+        node.set_configuration_options(values=upgrade_options(self.UPGRADE_PATH.starting_meta, self.UPGRADE_PATH.upgrade_meta))
+        if extra_config_options:
+            node.set_configuration_options(values=extra_config_options)
+
+        if use_thrift and node.get_cassandra_version() < '4':
+            node.set_configuration_options(values={'start_rpc': 'true'})
+
+        if start:
+            node.start(wait_for_binary_proto=True)
+        return new_version_from_build
+
+    def upgrade_remaining_nodes(self, extra_config_options=None):
+        """
+        Upgrades the nodes that `do_upgrade` left on the starting version, one at a time.
+        """
+        for node in self.cluster.nodelist()[1:]:
+            self.upgrade_node(node, extra_config_options=extra_config_options)
 
     def is_dse_mode_path(self):
         return dse_mode_path(self.UPGRADE_PATH.starting_meta, self.UPGRADE_PATH.upgrade_meta)
