@@ -965,7 +965,8 @@ class BootstrapTester(Tester):
     def _monitor_datadir(self, node, event, basecount, jobs, failed):
         while True:
             sstables = [s for s in node.get_sstables("keyspace1", "standard1") if "tmplink" not in s]
-            if len(sstables) > basecount + jobs:
+            # a finished job's replaced sstable is deleted asynchronously while the next job writes
+            if len(sstables) > basecount + 2 * jobs:
                 logger.error("---")
                 for sstable in sstables:
                     logger.error(sstable)
