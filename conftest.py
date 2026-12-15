@@ -667,6 +667,9 @@ def pytest_collection_modifyitems(items, config):
         if deselect_test:
             deselected_items.append(item)
         else:
+            missing_mode = upgrade_manifest.missing_dse_mode_reason(item.cls)
+            if missing_mode:
+                item.add_marker(pytest.mark.skip(reason=missing_mode))
             selected_items.append(item)
 
     config.hook.pytest_deselected(items=deselected_items)

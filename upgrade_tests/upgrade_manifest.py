@@ -102,6 +102,26 @@ def dse_mode_path(starting_meta, meta):
     return upgrade_options(starting_meta, meta).get('storage_compatibility_mode') in DSE_MODES
 
 
+def missing_dse_mode_reason(cls):
+    """
+    Why the tests of `cls` are skipped, or None: its path between DSE and the converged core 5.0 tree under test needs a
+    DSE compatibility mode that tree doesn't have.
+    """
+    path = getattr(cls, 'UPGRADE_PATH', None)
+    metas = [path.starting_meta, path.upgrade_meta] if path else getattr(cls, 'test_version_metas', None) or []
+    dse = next((m for m in metas if m.family in DSE_FAMILIES), None)
+    cc5 = next((m for m in metas if m.family == CC5 and m.version.startswith('clone:')), None)
+    if not dse or not cc5:
+        return None
+    mode = upgrade_options(dse, cc5)['storage_compatibility_mode']
+    source = os.path.join(cc5.version[len('clone:'):], 'src', 'java', 'org', 'apache', 'cassandra', 'utils',
+                          'StorageCompatibilityMode.java')
+    with open(source) as f:
+        if re.search(r'^\s*{}\('.format(mode), f.read(), re.MULTILINE):
+            return None
+    return 'the tree under test has no storage_compatibility_mode {}'.format(mode)
+
+
 def is_same_family_current_to_indev(origin, destination):
     """
     Within a version family it is useful to test that a prior release can upgrade to the indev version
