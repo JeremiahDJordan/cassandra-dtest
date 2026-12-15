@@ -1263,7 +1263,7 @@ class TestJsonFullRowInsertSelect(Tester):
         """
         run_func_docstring(tester=self, test_func=self.test_simple_schema)
 
-    @since("2.0", max_version="5.0")
+    @since("2.0", max_version="5.0.x")
     def test_pkey_requirement(self):
         """
         Create schema:

@@ -1,6 +1,7 @@
 import pytest
 
-from conftest import SkipConditions
+from ccmlib.version import LooseVersion
+from conftest import SkipConditions, _skip_msg
 from mock import Mock
 
 
@@ -135,3 +136,20 @@ class TestConfTest(object):
         dtest_config = DTestConfigMock()
         dtest_config.set(config)
         assert SkipConditions(dtest_config, sufficient_resources).is_skippable(self.depends_driver_test)
+
+
+@pytest.mark.parametrize("current_version,since_version,max_version,skipped",
+                         [("5.0.7.0", "2.0", "5.0.x", False),
+                          ("5.0.3", "2.0", "5.0.x", False),
+                          ("5.1", "2.0", "5.0.x", True),
+                          ("3.11.19", "2.0", "3.X", False),
+                          ("4.0.20.0", "2.0", "3.X", True),
+                          ("5.0.7", "2.0", "5.0", True),
+                          ("3.11.19", ["2.2", "3.0.23", "3.11.9"], "3.11.x", False)])
+def test_since_max_version(current_version, since_version, max_version, skipped):
+    if isinstance(since_version, list):
+        since_version = [LooseVersion(v) for v in since_version]
+    else:
+        since_version = LooseVersion(since_version)
+    skip_msg = _skip_msg(LooseVersion(current_version), since_version, LooseVersion(max_version))
+    assert (skip_msg is not None) == skipped

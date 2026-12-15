@@ -413,6 +413,13 @@ def loose_version_compare(a, b):
         return 1
 
 
+def _above_max_version(current_running_version, max_version):
+    # LooseVersion('5.0.x').version is (5, 0): compare only that many parts, so every 5.0 release is within '5.0.x'
+    if str(max_version).lower().endswith('.x'):
+        return current_running_version.version[:len(max_version.version)] > max_version.version
+    return loose_version_compare(current_running_version, max_version) > 0
+
+
 def _skip_msg(current_running_version, since_version, max_version):
     if isinstance(since_version, collections.Sequence):
         previous = None
@@ -422,7 +429,7 @@ def _skip_msg(current_running_version, since_version, max_version):
             sv = since_version[-i]
             if loose_version_compare(current_running_version, sv) >= 0:
                 if not previous:
-                    if max_version and loose_version_compare(current_running_version, max_version) > 0:
+                    if max_version and _above_max_version(current_running_version, max_version):
                         return "%s > %s" % (current_running_version, max_version)
                     return None
 
@@ -436,7 +443,7 @@ def _skip_msg(current_running_version, since_version, max_version):
     else:
         if loose_version_compare(current_running_version, since_version) < 0:
             return "%s < %s" % (current_running_version, since_version)
-        if max_version and loose_version_compare(current_running_version, max_version) > 0:
+        if max_version and _above_max_version(current_running_version, max_version):
             return "%s > %s" % (current_running_version, max_version)
 
 

@@ -93,7 +93,7 @@ class TestNativeTransportSSL(Tester):
         """
 
         # native_transport_port_ssl was removed in CASSANDRA-19397
-        if self.cluster.version() > '5.0':
+        if self.cluster.version() >= '5.1':
             cluster = self._populateCluster(enableSSL=True, nativePort=9666)
         else:
             cluster = self._populateCluster(enableSSL=True, nativePortSSL=9666)
@@ -101,7 +101,7 @@ class TestNativeTransportSSL(Tester):
         node1 = cluster.nodelist()[0]
         cluster.start()
 
-        if self.cluster.version() <= '5.0':
+        if self.cluster.version() < '5.1':
           # we should be able to connect to default non-ssl port
           session = self.patient_cql_connection(node1)
           self._putget(cluster, session)
