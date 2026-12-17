@@ -56,6 +56,8 @@ class TestLargeColumn(Tester):
         elif cluster.version() >= '4.0':
             configuration['native_transport_max_concurrent_requests_in_bytes'] = 64 * 1024 * 1024
             configuration['native_transport_max_concurrent_requests_in_bytes_per_ip'] = 64 * 1024 * 1024
+            # in standard mode, which auto picks on DataStax 4.0, commit log segments are direct buffers
+            configuration['disk_access_mode'] = 'mmap'
         cluster.set_configuration_options(configuration)
 
         # Have Netty allocate memory on heap so it is clear if memory used for large columns is related to intracluster messaging
