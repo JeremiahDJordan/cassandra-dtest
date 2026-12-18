@@ -52,6 +52,21 @@ class AbstractTestAuth(Tester):
     def cluster_version_has_masking_permissions(self):
         return self.cluster.version() >= LooseVersion('5.0')
 
+    def cluster_has_keyspace_describe_permission(self):
+        """
+        Whether the tree under test has DESCRIBE among the permissions of keyspaces and of ALL KEYSPACES, as DSE 6 and
+        DataStax's converged core 5.0 do, read from its DataResource.java
+        """
+        source = os.path.join(self.cluster.get_install_dir(), 'src', 'java', 'org', 'apache', 'cassandra', 'auth',
+                              'DataResource.java')
+        try:
+            with open(source) as f:
+                text = f.read()
+        except OSError:
+            return False
+        start = text.find('KEYSPACE_LEVEL_PERMISSIONS =')
+        return start >= 0 and 'Permission.DESCRIBE' in text[start:text.find(';', start)]
+
     def data_resource_creator_permissions(self, creator, resource):
         """
         Assemble a list of all permissions needed to create data on a given resource
@@ -69,6 +84,8 @@ class AbstractTestAuth(Tester):
 
         if resource.startswith("<keyspace "):
             permissions.append((creator, resource, 'CREATE'))
+            if self.cluster_has_keyspace_describe_permission():
+                permissions.append((creator, resource, 'DESCRIBE'))
             keyspace = resource[10:-1]
             # also grant the creator of a ks perms on functions in that ks
             for perm in 'CREATE', 'ALTER', 'DROP', 'AUTHORIZE', 'EXECUTE':
@@ -1737,6 +1754,8 @@ class TestAuthRoles(AbstractTestAuth):
         if self.cluster_version_has_masking_permissions():
             permissions.append(("mike", "<keyspace ks>", "UNMASK"))
             permissions.append(("mike", "<keyspace ks>", "SELECT_MASKED"))
+        if self.cluster_has_keyspace_describe_permission():
+            permissions.append(("mike", "<keyspace ks>", "DESCRIBE"))
         self.assert_permissions_listed(permissions,
                                        self.superuser,
                                        "LIST ALL PERMISSIONS OF mike")
