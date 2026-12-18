@@ -52,6 +52,17 @@ class AbstractTestAuth(Tester):
     def cluster_version_has_masking_permissions(self):
         return self.cluster.version() >= LooseVersion('5.0')
 
+    def cluster_has_keyspace_describe_permission(self):
+        """
+        Whether DESCRIBE is a permission of keyspaces and of ALL KEYSPACES. The version doesn't tell: converged core
+        5.0 got it together with the setting system_keyspaces_filtering, which the node lists if it has it.
+        """
+        if self.cluster.cassandra_version() < LooseVersion('4.0'):
+            return False
+        session = self.patient_cql_connection(self.cluster.nodelist()[0], user='cassandra', password='cassandra')
+        return session.execute("SELECT name FROM system_views.settings "
+                               "WHERE name = 'system_keyspaces_filtering'").one() is not None
+
     def data_resource_creator_permissions(self, creator, resource):
         """
         Assemble a list of all permissions needed to create data on a given resource
@@ -69,6 +80,8 @@ class AbstractTestAuth(Tester):
 
         if resource.startswith("<keyspace "):
             permissions.append((creator, resource, 'CREATE'))
+            if self.cluster_has_keyspace_describe_permission():
+                permissions.append((creator, resource, 'DESCRIBE'))
             keyspace = resource[10:-1]
             # also grant the creator of a ks perms on functions in that ks
             for perm in 'CREATE', 'ALTER', 'DROP', 'AUTHORIZE', 'EXECUTE':
@@ -1742,6 +1755,8 @@ class TestAuthRoles(AbstractTestAuth):
         if self.cluster_version_has_masking_permissions():
             permissions.append(("mike", "<keyspace ks>", "UNMASK"))
             permissions.append(("mike", "<keyspace ks>", "SELECT_MASKED"))
+        if self.cluster_has_keyspace_describe_permission():
+            permissions.append(("mike", "<keyspace ks>", "DESCRIBE"))
         self.assert_permissions_listed(permissions,
                                        self.superuser,
                                        "LIST ALL PERMISSIONS OF mike")
