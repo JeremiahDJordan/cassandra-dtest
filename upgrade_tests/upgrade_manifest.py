@@ -75,7 +75,8 @@ def upgrade_options(starting_meta, meta):
     in the storage_compatibility_mode of the upgrade path until every node runs it: CASSANDRA_4 from Apache Cassandra
     4.0 and 4.1, CASSANDRA_5 from Apache Cassandra 5.0, HCD_1 from converged core 4.0 and HCD 1, without HCD's
     guardrails options, which 5.0 doesn't take, and DSE_6_8, DSE_6_9 or DSE_5_1 from DSE 6.8, 6.9 or 5.1, with DSE's
-    Paxos variant, and from DSE 5.1 with big sstables, the only format it reads.
+    Paxos variant, numeric sstable generations and the sstable format the DSE release reads: bti from DSE 6, big from
+    DSE 5.1.
     """
     if meta.family != CC5:
         return {}
@@ -85,12 +86,10 @@ def upgrade_options(starting_meta, meta):
         return {'storage_compatibility_mode': 'CASSANDRA_5'}
     if starting_meta.family in (CC4, HCD_1):
         return {'storage_compatibility_mode': 'HCD_1', 'guardrails': None}
-    if starting_meta.family == DSE_6_8:
-        return {'storage_compatibility_mode': 'DSE_6_8', 'paxos_variant': 'v1'}
-    if starting_meta.family == DSE_6_9:
-        return {'storage_compatibility_mode': 'DSE_6_9', 'paxos_variant': 'v1'}
-    if starting_meta.family == DSE_5_1:
-        return {'storage_compatibility_mode': 'DSE_5_1', 'paxos_variant': 'v1', 'sstable': {'selected_format': 'big'}}
+    dse = {DSE_6_8: ('DSE_6_8', 'bti'), DSE_6_9: ('DSE_6_9', 'bti'), DSE_5_1: ('DSE_5_1', 'big')}.get(starting_meta.family)
+    if dse:
+        return {'storage_compatibility_mode': dse[0], 'paxos_variant': 'v1', 'uuid_sstable_identifiers_enabled': False,
+                'sstable': {'selected_format': dse[1]}}
     return {}
 
 
