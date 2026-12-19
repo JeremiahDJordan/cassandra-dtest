@@ -48,6 +48,11 @@ CASSANDRA_AUTH_CLASSES = {'authenticator': 'PasswordAuthenticator',
                           'role_manager': 'CassandraRoleManager'}
 # the address of a node a DSE node holds hints for, in a row of `nodetool listendpointspendinghints`: its IP, or Unknown
 PENDING_HINTS_ADDRESS = re.compile(r'^[0-9a-f-]{36}\s+(?:\S*/)?(\S+)\s', re.M)
+# a node's address and host id in a row of `nodetool status`
+STATUS_HOST_ID = re.compile(r'^[UD?][A-Z]\s+(\S+)\s.*?\s([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s', re.M)
+# how long the procedure waits after a node stops taking client requests before its hints are checked and it is
+# drained: the requests in flight finish, and the hints they wrote are flushed to their files
+CLIENTS_STOPPED_WAIT = 15
 
 
 def _wait_for_hints_delivered(node, command, none_left, timeout=300, undeliverable={}):
@@ -74,34 +79,51 @@ def _node_files(node, *patterns):
     return [f for p in patterns for f in glob.glob(os.path.join(node.get_path(), p), recursive=True) if os.path.isfile(f)]
 
 
-def _drain_and_stop(node, stop_args, check_hints=True):
+def _drain_and_stop(node, stop_args, kept_hints=()):
+    """
+    Drains and stops the node, and checks that it left no hints files but those for the host ids of `kept_hints`, unless
+    it is None.
+    """
     mark = node.mark_log()
     node.drain()
     node.watch_log_for('DRAINED', from_mark=mark)
     node.stop(**stop_args)
-    hints = _node_files(node, 'hints/*.hints')
-    assert not (check_hints and hints), 'hints left on {} after the drain: {}'.format(node.name, hints)
+    if kept_hints is not None:
+        hints = [f for f in _node_files(node, 'hints/*.hints') if os.path.basename(f)[:36] not in kept_hints]
+        assert not hints, 'hints left on {} after the drain: {}'.format(node.name, hints)
+
+
+def _host_ids(node):
+    """The host id of each node of `nodetool status` on `node`, by address."""
+    return dict(STATUS_HOST_ID.findall(node.nodetool('status')[0]))
 
 
 def stop_dse_nodes_for_upgrade(nodes, dse_mode, **stop_args):
     """
     Stops DSE nodes to start them on converged core, as the upgrade from DSE does: client requests off, their stored
-    batches replayed and their hints delivered while they are all up, then each drained. Converged core 5.0 in a DSE
-    compatibility mode (`dse_mode`) replays and deletes DSE's commit log segments, so they stay, and the drain must leave
-    no hints; otherwise the segments are moved aside. DSE 5.1 delivers hints only to nodes of its schema version, which a
-    node upgraded to converged core 4.0 never has, so a DSE 5.1 node keeps its hints for those nodes.
+    batches replayed and their hints for DSE nodes delivered while they are all up, then each drained. Converged core
+    5.0 in a DSE compatibility mode (`dse_mode`) replays and deletes DSE's commit log segments, so they stay, and
+    delivers the hints a DSE node keeps for nodes already upgraded, which are the only hints the drain leaves; otherwise
+    the segments are moved aside. DSE 5.1 delivers hints only to nodes of its schema version, which a node upgraded to
+    converged core 4.0 never has, so a DSE 5.1 node keeps its hints for those nodes.
     """
     for node in nodes:
         node.nodetool('disablebinary')
         node.nodetool('replaybatchlog')
+    if dse_mode:
+        time.sleep(CLIENTS_STOPPED_WAIT)
+    kept_hints = {}
     for node in nodes:
-        if not dse_mode and node.get_cassandra_version() < '4.0':
-            upgraded = {peer.address(): peer.name for peer in node.cluster.nodelist() if not isinstance(peer, DseNode)}
+        upgraded = {peer.address(): peer.name for peer in node.cluster.nodelist() if not isinstance(peer, DseNode)}
+        if dse_mode:
+            kept_hints[node.name] = [host_id for address, host_id in _host_ids(node).items() if address in upgraded]
+            wait_for_dse_hints_delivered(node, undeliverable=upgraded)
+        elif node.get_cassandra_version() < '4.0':
             wait_for_dse_hints_delivered(node, undeliverable=upgraded)
         else:
             wait_for_dse_hints_delivered(node)
     for node in nodes:
-        _drain_and_stop(node, stop_args, check_hints=dse_mode)
+        _drain_and_stop(node, stop_args, kept_hints=kept_hints.get(node.name))
         if not dse_mode:
             moved = os.path.join(node.get_path(), 'dse-commitlogs')
             os.makedirs(moved, exist_ok=True)
