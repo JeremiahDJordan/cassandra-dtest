@@ -2203,6 +2203,9 @@ class Dse51RollbackMixin(DseRollbackMixin):
     test_upgrade_and_rollback_with_search_index = None
     test_rollback_with_views = None
     test_upgrade_with_views = None
+    # an upgraded node in DSE_5_1 refuses TRUNCATE, and DSE 5.1 doesn't read the commit log a node in the mode writes
+    test_rollback_after_truncate = None
+    test_rollback_of_killed_node_after_truncate = None
 
     def test_legacy_view_while_mixed(self):
         """
