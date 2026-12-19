@@ -15,15 +15,15 @@ from collections import defaultdict
 from contextlib import contextmanager
 from multiprocessing import Process, Queue
 
-from cassandra import AuthenticationFailed, ConsistencyLevel, InvalidRequest, Unauthorized, WriteFailure, WriteTimeout
-from cassandra.cluster import EXEC_PROFILE_GRAPH_DEFAULT, EXEC_PROFILE_GRAPH_SYSTEM_DEFAULT, Cluster, GraphExecutionProfile, NoHostAvailable
+from cassandra import ConsistencyLevel, InvalidRequest, Unauthorized, WriteFailure, WriteTimeout
+from cassandra.cluster import EXEC_PROFILE_GRAPH_DEFAULT, EXEC_PROFILE_GRAPH_SYSTEM_DEFAULT, Cluster, GraphExecutionProfile
 from cassandra.graph import GraphOptions
 from cassandra.policies import WhiteListRoundRobinPolicy
 from cassandra.query import BatchStatement, BatchType, SimpleStatement
 from ccmlib.node import NodeError, ToolError
 
 from dtest import Runner, Tester, mk_bman_path
-from tools.assertions import assert_all, assert_invalid, assert_none, assert_not_running, assert_one
+from tools.assertions import assert_all, assert_none, assert_not_running, assert_one
 from tools.misc import generate_ssl_stores
 from .dse_procedure import (DSE_6_9_STALE_VERSION_HINT_ERROR, DSE_JVM_OPTIONS, DSE_START_SCHEMA_READ_ERRORS,
                             GOSSIPING_PROPERTY_FILE_SNITCH,
@@ -1047,15 +1047,14 @@ class DseRollbackMixin(object):
             node.nodetool('enablehandoff')
 
     @pytest.mark.timeout(3600)
-    def test_upgrade_and_rollback_with_search_index(self):
+    def test_upgrade_refused_with_search_index(self):
         """
-        A node with a DSE Search index starts in the DSE mode, refuses a Search query, and takes inserts, updates,
-        deletes and writes with a TTL without maintaining the index. Back on DSE, once its index is rebuilt with
-        deleteAll, Search queries through the node alone return the rows, and none the mode overwrote, deleted or let
-        expire.
+        A node with a DSE Search index doesn't start in the DSE mode, and names the index. Back on DSE, Search queries
+        through the node return the rows.
         """
         self.prepare()
         target_meta = self.test_version_metas[1]
+        mode = upgrade_options(target_meta, self.test_version_metas[0])['storage_compatibility_mode']
         # DSE 6.8 runs Search only on Java 8
         start_args = {} if target_meta.family == DSE_6_9 else {'jvm_version': 8}
         cluster = self.cluster
@@ -1066,6 +1065,7 @@ class DseRollbackMixin(object):
         [node.start(use_jna=True, wait_for_binary_proto=True, **start_args) for node in cluster.nodelist()]
         node1, node2, node3 = cluster.nodelist()
         self.dse_location = dse_snitch_location(cluster, node1)
+        self.fixture_dtest_setup.ignore_log_patterns = ('refuses starting with DSE features',)
 
         session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
         session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
@@ -1076,109 +1076,74 @@ class DseRollbackMixin(object):
         session.cluster.control_connection.wait_for_schema_agreement()
         session.cluster.shutdown()
 
-        self.upgrade_to_starting_version(nodes=[node1])
-        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
-        assert_invalid(session, "SELECT k FROM ks.t WHERE solr_query = 'v:a1'", "DSE Search index ks.ks_t_solr_query_index")
-        statements = ["UPDATE ks.t SET v = 'b{0}' WHERE k = {0}".format(k) for k in range(3)] + \
-                     ["DELETE FROM ks.t WHERE k = {}".format(k) for k in (3, 4)] + \
-                     ["INSERT INTO ks.t (k, v) VALUES ({0}, 'c{0}')".format(k) for k in range(10, 13)] + \
-                     ["INSERT INTO ks.t (k, v) VALUES ({0}, 'd{0}') USING TTL 20".format(k) for k in (5, 13)]
-        for statement in statements:
-            session.execute(SimpleStatement(statement, consistency_level=ConsistencyLevel.ALL))
-        session.cluster.shutdown()
-        time.sleep(25)
-        rows = [[k, 'b{}'.format(k)] for k in range(3)] + [[k, 'a{}'.format(k)] for k in range(6, 10)] + \
-               [[k, 'c{}'.format(k)] for k in range(10, 13)]
+        self.upgrade_to_starting_version(nodes=[node1], start=False)
+        refusal = self._assert_start_refused(node1, "storage_compatibility_mode {} refuses starting with DSE features".format(mode))
+        self._assert_traces(refusal, ['search index ks.t.ks_t_solr_query_index'])
 
-        self.downgrade_to_version(target_meta, partial=True, nodes=(node1,), start_args=start_args)
+        mark = node1.mark_log()
+        self.downgrade_to_version(target_meta, partial=True, nodes=(node1,), killed=True, start_args=start_args)
+        node1.watch_log_for('DSE startup complete', from_mark=mark, timeout=300)
         session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
-        session.execute("REBUILD SEARCH INDEX ON ks.t WITH OPTIONS { deleteAll : true }", timeout=600)
-        session.execute("COMMIT SEARCH INDEX ON ks.t", timeout=300)
-        session.cluster.shutdown()
-        for node in (node2, node3):
-            node.drain()
-            node.stop(gently=False, wait_other_notice=False)
-        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
-        assert_all(session, "SELECT k, v FROM ks.t WHERE solr_query = '*:*'", rows, cl=ConsistencyLevel.ONE, ignore_order=True)
-        for value in ('a0', 'a3', 'a5', 'd5', 'd13'):
-            assert_none(session, "SELECT k FROM ks.t WHERE solr_query = 'v:{}'".format(value), cl=ConsistencyLevel.ONE)
-        assert_one(session, "SELECT k FROM ks.t WHERE solr_query = 'v:c11'", [11], cl=ConsistencyLevel.ONE)
+        assert_all(session, "SELECT k, v FROM ks.t WHERE solr_query = '*:*'", [[k, 'a{}'.format(k)] for k in range(10)],
+                   cl=ConsistencyLevel.ONE, ignore_order=True)
         session.cluster.shutdown()
 
     def test_operations_refused_in_dse_mode(self):
         """
-        A node in the DSE mode refuses decommission, move, removenode, rebuild, resetlocalschema (but in DSE_5_1) and
-        sstableloader streams, imports the sstables of a DSE node, and a new node in the DSE mode doesn't bootstrap or
-        replace a node.
+        A node in the DSE mode refuses repair, decommission, move, removenode, rebuild, resetlocalschema, the import of
+        the sstables of a DSE node, a schema change and sstableloader streams, and a new node in the DSE mode doesn't
+        bootstrap or replace a node.
         """
         self.prepare()
         mode = upgrade_options(self.test_version_metas[1], self.test_version_metas[0])['storage_compatibility_mode']
         node1, node2, node3 = self._start_dse_nodes()
-        self.fixture_dtest_setup.ignore_log_patterns = ("isn't available in storage_compatibility_mode",)
+        refusal = 'storage_compatibility_mode {} refuses {{}}: it is not available while the upgrade from DSE is in progress'.format(mode)
+        self.fixture_dtest_setup.ignore_log_patterns = ('it is not available while the upgrade from DSE is in progress',)
 
         session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
         session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
         session.execute("CREATE TABLE ks.t (k int PRIMARY KEY, v int)")
         self._write_tables(session, ('t',), range(10))
         session.cluster.shutdown()
-        # the sstables of a DSE node, of rows the table no longer has
+        # the sstables of a DSE node
         node2.flush()
         exported = os.path.join(node2.get_path(), 'exported', 'ks', 't')
         os.makedirs(exported)
         for data in node2.get_sstables('ks', 't'):
             for component in glob.glob(data[:-len('Data.db')] + '*'):
                 shutil.copy(component, exported)
-        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
-        session.execute("TRUNCATE ks.t")
-        session.cluster.shutdown()
 
         self.upgrade_to_starting_version(nodes=[node1])
-        host_id3 = self._host_id(node3)
-        refused = [('decommission', 'Decommission'), ('move 0', 'Move'), ('removenode ' + host_id3, 'Removing a node'), ('rebuild', 'Rebuild')]
-        # DSE 5.1 nodes answer the schema pulls of a node in DSE_5_1
-        if mode != 'DSE_5_1':
-            refused.append(('resetlocalschema', 'Resetting the local schema'))
+        refused = [('repair -full ks', 'repair'), ('decommission', 'decommission'), ('move 0', 'move'),
+                   ('removenode ' + self._host_id(node3), 'removenode'), ('rebuild', 'rebuild'),
+                   ('resetlocalschema', 'resetlocalschema'), ('import ks t ' + exported, 'import')]
         for command, operation in refused:
-            with pytest.raises(ToolError, match="{} isn't available in storage_compatibility_mode {}".format(operation, mode)):
+            with pytest.raises(ToolError, match=re.escape(refusal.format(operation))):
                 node1.nodetool(command)
+        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
+        with pytest.raises(InvalidRequest, match=re.escape(refusal.format('schema change'))):
+            session.execute("CREATE TABLE ks.u (k int PRIMARY KEY)")
+        session.cluster.shutdown()
 
         mark = node1.mark_log()
         with pytest.raises(ToolError):
             node1.bulkload(['-v', '-i', '{},{}'.format(node2.address(), node3.address()), exported])
-        node1.watch_log_for("Bulk Load stream from .*isn't available in storage_compatibility_mode " + mode,
-                            from_mark=mark, timeout=60)
+        node1.watch_log_for('Refusing the stream .*' + re.escape(refusal.format('bulk load')), from_mark=mark, timeout=60)
 
         node4 = self._new_node_in_dse_mode(node1, 'node4', '127.0.0.4')
-        self._assert_start_refused(node4, "Bootstrap isn't available in storage_compatibility_mode " + mode)
+        self._assert_start_refused(node4, refusal.format('bootstrapping a new node'))
 
         node2.stop(wait_other_notice=True)
         node3.stop(wait_other_notice=True)
-        node1.nodetool('import ks t ' + exported)
-        self._assert_rows_at_one(node1, [[k, k] for k in range(10)])
-
         node5 = self._new_node_in_dse_mode(node1, 'node5', '127.0.0.5')
-        self._assert_start_refused(node5, "Replacing a node isn't available in storage_compatibility_mode " + mode,
+        self._assert_start_refused(node5, refusal.format('replacing a node'),
                                    jvm_args=['-Dcassandra.replace_address_first_boot=' + node3.address()])
-        if mode == 'DSE_5_1':
-            # the node pulls the schema from DSE 5.1 node 2, which doesn't have the imported rows
-            node2.start(wait_other_notice=True, wait_for_binary_proto=True)
-            node1.nodetool('resetlocalschema')
-            session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
-            deadline = time.time() + 60
-            while not list(session.execute("SELECT table_name FROM system_schema.tables WHERE keyspace_name = 'ks' AND table_name = 't'")):
-                assert time.time() < deadline, 'ks.t not pulled back after resetlocalschema'
-                time.sleep(1)
-            session.cluster.shutdown()
-            node2.stop(wait_other_notice=True)
-            self._assert_rows_at_one(node1, [[k, k] for k in range(10)])
 
     @pytest.mark.timeout(3000)
-    def test_upgrade_and_rollback_with_graph_analytics_dsefs_and_advanced_replication(self):
+    def test_upgrade_refused_with_graph_analytics_dsefs_and_advanced_replication(self):
         """
-        While a DSE node runs Graph and Analytics, a node doesn't start in the DSE mode and names that node. Once they,
-        DSEFS and Advanced Replication are off on every DSE node, a node starts in the mode with the keyspaces they left,
-        among them those of a classic graph and, from DSE 6, of a Core graph, and reads every table of these keyspaces.
-        Back on DSE, with Graph on again, the graphs answer.
+        While a DSE node runs Graph and, from DSE 6, Analytics, DSEFS and Advanced Replication, a node doesn't start in
+        the DSE mode with the keyspaces they made, and names them. Back on DSE, the graphs answer.
         """
         self.prepare()
         target_meta = self.test_version_metas[1]
@@ -1191,68 +1156,37 @@ class DseRollbackMixin(object):
         cluster.populate(3)
         node1, node2, node3 = cluster.nodelist()
         set_jvm_options(cluster.nodelist(), *DSE_JVM_OPTIONS)
-        node2.set_workloads(['graph', 'spark', 'dsefs'])
-        # Advanced Replication runs only with CDC on
-        node2.set_configuration_options({'cdc_enabled': True})
-        node2.set_dse_configuration_options({'advanced_replication_options': {'enabled': True,
-                                                                              'advanced_replication_directory': os.path.join(node2.get_path(), 'advrep')}})
+        node2.set_workloads(self.FEATURE_WORKLOADS)
+        if self.ADVANCED_REPLICATION:
+            # Advanced Replication runs only with CDC on
+            node2.set_configuration_options({'cdc_enabled': True})
+            node2.set_dse_configuration_options({'advanced_replication_options': {'enabled': True,
+                                                                                  'advanced_replication_directory': os.path.join(node2.get_path(), 'advrep')}})
         for node in cluster.nodelist():
             node.start(use_jna=True, wait_for_binary_proto=True, **(start_args if node is node2 else {}))
         node2.watch_log_for('DSE startup complete', timeout=300)
         self.dse_location = dse_snitch_location(cluster, node1)
-        # Analytics polls its leases, and its worker its master, on node2 while the other nodes restart; DSE 5.1's Spark
-        # master fails its shutdown when node2 stops
-        self.fixture_dtest_setup.ignore_log_patterns = ("doesn't start, as DSE's", 'Exception while polling lease',
-                                                        'Connection to master failed', 'SPARK-MASTER caused an exception in state SHUTTING_DOWN')
+        # Analytics polls its leases, and its worker its master, on node2 while the other nodes restart
+        self.fixture_dtest_setup.ignore_log_patterns = ('refuses starting with DSE features', 'Exception while polling lease',
+                                                        'Connection to master failed')
 
-        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
-        keyspaces = {row.keyspace_name for row in session.execute("SELECT keyspace_name FROM system_schema.keyspaces")}
-        session.cluster.shutdown()
-        logger.info('Keyspaces before the graphs: {}'.format(sorted(keyspaces)))
         self._create_graphs(node2)
-        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
-        feature_keyspaces = {row.keyspace_name for row in session.execute("SELECT keyspace_name FROM system_schema.keyspaces")} - keyspaces
-        tables = [(row.keyspace_name, row.table_name) for row in session.execute("SELECT keyspace_name, table_name FROM system_schema.tables")
-                  if row.keyspace_name in feature_keyspaces]
-        session.cluster.shutdown()
-        logger.info('Keyspaces of DSE features: {}, tables: {}'.format(feature_keyspaces, tables))
-        assert {'classic', 'classic_system'} | set(self.GRAPHS) <= feature_keyspaces
 
         self.upgrade_to_starting_version(nodes=[node1], start=False)
-        self._assert_start_refused(node1, "storage_compatibility_mode {} doesn't start, as DSE's".format(mode))
-        assert node1.grep_log(re.escape("node {} (host id {}) runs the workloads".format(node2.address(), self._host_id(node2))))
+        refusal = self._assert_start_refused(node1, "storage_compatibility_mode {} refuses starting with DSE features".format(mode))
+        self._assert_traces(refusal, self.FEATURE_TRACES)
         self.downgrade_to_version(target_meta, partial=True, nodes=(node1,), killed=True)
-
-        node2.stop(wait_other_notice=True)
-        node2.set_workloads([])
-        node2.set_dse_configuration_options({'dsefs_options': {'enabled': False}, 'advanced_replication_options': {'enabled': False}})
-        node2.start(wait_other_notice=True, wait_for_binary_proto=True, **start_args)
-
-        self.upgrade_to_starting_version(nodes=[node1], start=False)
-        # DSE 5.1's Analytics makes CFS keyspaces when it starts, on DSE's CFSCompactionStrategy
-        if 'cfs' in keyspaces | feature_keyspaces:
-            node1.set_configuration_options({'dse_table_features_enabled': True})
-        node1.start(wait_other_notice=400, wait_for_binary_proto=True)
-        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
-        assert feature_keyspaces <= {row.keyspace_name for row in session.execute("SELECT keyspace_name FROM system_schema.keyspaces")}
-        for keyspace, table in tables:
-            session.execute(SimpleStatement('SELECT * FROM "{}"."{}" LIMIT 10'.format(keyspace, table), consistency_level=ConsistencyLevel.ONE))
-        if 'core' in self.GRAPHS:
-            assert_all(session, "SELECT name FROM core.person", [['p{}'.format(i)] for i in range(5)], cl=ConsistencyLevel.ALL, ignore_order=True)
-        session.cluster.shutdown()
-
-        self.downgrade_to_version(target_meta, partial=True, nodes=(node1,))
-        node2.stop(wait_other_notice=True)
-        node2.set_workloads(['graph'])
-        mark = node2.mark_log()
-        node2.start(wait_other_notice=True, wait_for_binary_proto=True, **start_args)
-        node2.watch_log_for('DSE startup complete', from_mark=mark, timeout=300)
         self._assert_graphs(node2)
 
     # DSE Graph takes a replication factor up to the number of nodes it counts as available, which can be 1
     GRAPH_REPLICATION = "{'class': 'SimpleStrategy', 'replication_factor': 1}"
     # the graphs the DSE release makes: a classic graph, and a Core graph
     GRAPHS = ('classic', 'core')
+    # the workloads node2 runs, with or without Advanced Replication, and the keyspaces they make that a node in the DSE
+    # mode names in its refusal to start
+    FEATURE_WORKLOADS = ['graph', 'spark', 'dsefs']
+    ADVANCED_REPLICATION = True
+    FEATURE_TRACES = ['graph keyspace core', 'keyspace dse_analytics', 'keyspace HiveMetaStore', 'keyspace dsefs', 'keyspace dse_advrep']
 
     @staticmethod
     def _host_id(node):
@@ -1332,14 +1266,27 @@ class DseRollbackMixin(object):
         return node
 
     def _assert_start_refused(self, node, refusal, jvm_args=None):
+        """
+        Starts the node, and checks that it logs `refusal` and stops. Returns the line of the refusal.
+        """
         mark = node.mark_log()
         try:
             node.start(wait_other_notice=False, wait_for_binary_proto=False, jvm_args=jvm_args or [])
         except NodeError:
             # the node can exit before ccm sees it running
             pass
-        node.watch_log_for(re.escape(refusal), from_mark=mark, timeout=300)
+        line, _ = node.watch_log_for(re.escape(refusal), from_mark=mark, timeout=300)
         assert_not_running(node)
+        return line
+
+    @staticmethod
+    def _assert_traces(refusal, traces):
+        """
+        The list of what a refusal found holds each of `traces`.
+        """
+        found = refusal[refusal.index('; found: [') + len('; found: '):]
+        missing = [trace for trace in traces if not re.search(r'(?:^\[|, ){}(?:, |\])'.format(re.escape(trace)), found)]
+        assert not missing, '{} not in {}'.format(missing, refusal)
 
     def _write_tables(self, session, tables, keys):
         for table in tables:
@@ -1542,102 +1489,57 @@ class DseRollbackMixin(object):
         for k in range(10):
             assert_one(session, "SELECT k, v FROM ks.lwt WHERE k = {}".format(k), [k, k + 1], cl=ConsistencyLevel.SERIAL)
 
-    def test_rollback_with_auth_changes(self):
+    def test_rollback_with_dse_roles_and_grants(self):
         """
-        With DSE's internal authentication and authorization, roles and grants made on a node in the DSE mode and on DSE
-        nodes while they are mixed apply on every node, and stay after the node is rolled back to DSE. A MODIFY granted
-        on the node in the DSE mode lets DSE nodes write and truncate; GRANT ALL there grants nothing DSE doesn't read.
+        With DSE's internal authentication and authorization, the roles and grants DSE made apply on a node in the DSE
+        mode, which refuses role and permission changes, and on DSE after the node is rolled back.
         """
         self.prepare()
+        mode = upgrade_options(self.test_version_metas[1], self.test_version_metas[0])['storage_compatibility_mode']
         cluster = self.cluster
-        # no auth caches, so that each change applies at once on every node
+        # no auth caches, so that each check reads the grants
         cluster.set_configuration_options({'roles_validity_in_ms': 0, 'permissions_validity_in_ms': 0})
         cluster.set_dse_configuration_options({'authentication_options': {'enabled': True, 'default_scheme': 'internal'},
                                                'authorization_options': {'enabled': True}})
         node1, node2, node3 = self._start_dse_nodes()
 
         session = self._superuser_session(node1)
-        session.execute("ALTER KEYSPACE system_auth WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
-        session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
-        session.execute("CREATE TABLE ks.t (k int PRIMARY KEY, v int)")
-        session.execute("CREATE TABLE ks.u (k int PRIMARY KEY, v int)")
-        session.execute("CREATE ROLE dse_user WITH PASSWORD = 'dse_user' AND LOGIN = true")
-        session.execute("GRANT SELECT ON ks.t TO dse_user")
+        for statement in ["ALTER KEYSPACE system_auth WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}",
+                          "CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}",
+                          "CREATE TABLE ks.t (k int PRIMARY KEY, v int)",
+                          "CREATE TABLE ks.u (k int PRIMARY KEY, v int)",
+                          "CREATE ROLE dse_readers",
+                          "CREATE ROLE dse_user WITH PASSWORD = 'dse_user' AND LOGIN = true",
+                          "GRANT dse_readers TO dse_user",
+                          "GRANT SELECT ON ks.t TO dse_readers",
+                          "GRANT MODIFY ON ks.u TO dse_user"]:
+            session.execute(statement)
         session.cluster.shutdown()
         node1.nodetool('repair -full system_auth')
 
         self.upgrade_to_starting_version(nodes=[node1])
-
         session = self._superuser_session(node1)
         for statement in ["CREATE ROLE ml_user WITH PASSWORD = 'ml_user' AND LOGIN = true",
-                          "CREATE ROLE ml_readers",
-                          "GRANT ml_readers TO ml_user",
-                          "GRANT SELECT ON ks.t TO ml_readers",
-                          "GRANT MODIFY ON ks.t TO ml_user",
-                          "GRANT ALL ON ks.u TO ml_user",
-                          "GRANT MODIFY ON ks.t TO dse_user",
-                          "CREATE ROLE ml_dropped WITH PASSWORD = 'ml_dropped' AND LOGIN = true",
-                          "GRANT SELECT ON ks.u TO ml_dropped",
-                          "DROP ROLE ml_dropped"]:
-            session.execute(statement)
-        with pytest.raises(InvalidRequest, match='Granting UNMASK and SELECT_MASKED is refused'):
-            session.execute("GRANT UNMASK ON ks.u TO ml_user")
-        session.cluster.shutdown()
-        session = self._superuser_session(node2)
-        session.execute("CREATE ROLE dse_user2 WITH PASSWORD = 'dse_user2' AND LOGIN = true")
-        session.execute("GRANT SELECT ON ks.u TO dse_user2")
-        session.execute("GRANT MODIFY ON ks.u TO dse_user2")
-        session.cluster.shutdown()
-
-        for node in (node1, node2, node3):
-            self._assert_access(node, 'ml_user', allowed=["SELECT * FROM ks.t", "INSERT INTO ks.t (k, v) VALUES (1, 1)",
-                                                          "SELECT * FROM ks.u", "INSERT INTO ks.u (k, v) VALUES (1, 1)"])
-            self._assert_access(node, 'dse_user', allowed=["SELECT * FROM ks.t", "INSERT INTO ks.t (k, v) VALUES (2, 2)"],
-                                refused=["SELECT * FROM ks.u"])
-            self._assert_access(node, 'dse_user2', allowed=["SELECT * FROM ks.u", "INSERT INTO ks.u (k, v) VALUES (2, 2)"],
-                                refused=["SELECT * FROM ks.t"])
-            self._assert_login_refused(node, 'ml_dropped')
-
-        session = self._superuser_session(node1)
-        session.execute("REVOKE MODIFY ON ks.t FROM ml_user")
-        session.execute("REVOKE ml_readers FROM ml_user")
-        session.cluster.shutdown()
-        session = self._superuser_session(node3)
-        session.execute("REVOKE MODIFY ON ks.u FROM dse_user2")
+                          "GRANT SELECT ON ks.u TO dse_user",
+                          "REVOKE dse_readers FROM dse_user"]:
+            with pytest.raises(InvalidRequest, match='storage_compatibility_mode {} refuses role or permission change'.format(mode)):
+                session.execute(statement)
         session.cluster.shutdown()
         for node in (node1, node2, node3):
-            self._assert_access(node, 'ml_user', allowed=["SELECT * FROM ks.u"], refused=["SELECT * FROM ks.t", "INSERT INTO ks.t (k, v) VALUES (1, 1)"])
-            self._assert_access(node, 'dse_user2', allowed=["SELECT * FROM ks.u"], refused=["INSERT INTO ks.u (k, v) VALUES (3, 3)"])
-        self._check_auth_while_mixed(node1, node2)
+            self._assert_dse_grants(node)
 
         self.downgrade_to_version(self.test_version_metas[1], partial=True, nodes=(node1,))
         if self.test_version_metas[1].family == DSE_6_9:
             restart_after_rollback_to_dse_6_9(cluster, [node1])
-
         for node in (node1, node2, node3):
-            self._assert_access(node, 'ml_user', allowed=["SELECT * FROM ks.u", "INSERT INTO ks.u (k, v) VALUES (4, 4)"],
-                                refused=["SELECT * FROM ks.t", "INSERT INTO ks.t (k, v) VALUES (4, 4)"])
-            self._assert_access(node, 'dse_user', allowed=["INSERT INTO ks.t (k, v) VALUES (5, 5)"], refused=["SELECT * FROM ks.u"])
-            self._assert_access(node, 'dse_user2', allowed=["SELECT * FROM ks.u"], refused=["INSERT INTO ks.u (k, v) VALUES (5, 5)"])
-            session = self._superuser_session(node)
-            permissions = {(row.role, row.resource, row.permission) for row in session.execute("LIST ALL PERMISSIONS")}
-            assert ('ml_user', '<table ks.u>', 'MODIFY') in permissions
-            assert not [p for p in permissions if p[0] == 'ml_dropped']
-            session.cluster.shutdown()
-            self._assert_login_refused(node, 'ml_dropped')
-        self._assert_access(node1, 'ml_user', allowed=["TRUNCATE ks.u"])
-        self._assert_access(node2, 'dse_user', allowed=["TRUNCATE ks.t"])
+            self._assert_dse_grants(node)
 
-    def _check_auth_while_mixed(self, node1, node2):
-        pass
+    def _assert_dse_grants(self, node):
+        self._assert_access(node, 'dse_user', allowed=["SELECT * FROM ks.t", "INSERT INTO ks.u (k, v) VALUES (1, 1)"],
+                            refused=["SELECT * FROM ks.u", "INSERT INTO ks.t (k, v) VALUES (1, 1)"])
 
     def _superuser_session(self, node):
         return self.patient_exclusive_cql_connection(node, user='cassandra', password='cassandra', protocol_version=self.protocol_version)
-
-    def _assert_login_refused(self, node, role):
-        with pytest.raises(NoHostAvailable) as e:
-            self.patient_exclusive_cql_connection(node, user=role, password=role, timeout=5, protocol_version=self.protocol_version)
-        assert e.value.errors and all(isinstance(error, AuthenticationFailed) for error in e.value.errors.values()), e.value.errors
 
     def _assert_access(self, node, role, allowed=(), refused=()):
         session = self.patient_exclusive_cql_connection(node, user=role, password=role, protocol_version=self.protocol_version)
@@ -2026,14 +1928,17 @@ class Dse51RollbackMixin(DseRollbackMixin):
     ]
     INDEXED_V = 'Value{}'
     GRAPHS = ('classic',)
+    # DSE 5.1's Analytics makes tables on a compaction strategy of its own, which fails the start of a node in the mode
+    # before its check of DSE features
+    FEATURE_WORKLOADS = ['graph']
+    ADVANCED_REPLICATION = False
+    FEATURE_TRACES = ['graph keyspace classic']
 
     # DSE 5.1 doesn't repair or stream with a node in the DSE mode, refuses views keyed on two regular columns, and has
-    # no views of DSE 6's format (test_legacy_view_while_mixed checks its own), storage-attached indexes or DSE 6's
-    # search index options
+    # no views of DSE 6's format (test_legacy_view_while_mixed checks its own) or storage-attached indexes
     test_two_key_view_writes_of_killed_nodes = None
     test_full_repair_while_mixed = None
     test_zero_copy_streams_from_dse_while_mixed = None
-    test_upgrade_and_rollback_with_search_index = None
     test_rollback_with_views = None
     test_upgrade_with_views = None
     # an upgraded node in DSE_5_1 refuses TRUNCATE, and DSE 5.1 doesn't read the commit log a node in the mode writes
@@ -2176,26 +2081,6 @@ class Dse51RollbackMixin(DseRollbackMixin):
             assert len(base) == 18 and view == base, 'through {}: base {}, view {}'.format(node.name, base, view)
             session.cluster.shutdown()
 
-    def _check_auth_while_mixed(self, node1, node2):
-        """
-        The node in the DSE mode lists every permission, skipping the PROXY.* ones DSE 5.1 grants, and a table it drops
-        loses the grants a DSE 5.1 node made on it, which the mode node's index of grants doesn't hold.
-        """
-        session = self._superuser_session(node1)
-        assert ('ml_user', '<table ks.u>', 'SELECT') in {(row.role, row.resource, row.permission) for row in session.execute("LIST ALL PERMISSIONS")}
-        session.execute("CREATE TABLE ks.dropped (k int PRIMARY KEY, v int)")
-        session.cluster.shutdown()
-        session = self._superuser_session(node2)
-        session.execute("GRANT SELECT ON ks.dropped TO dse_user")
-        session.cluster.shutdown()
-        self._assert_access(node1, 'dse_user', allowed=["SELECT * FROM ks.dropped"])
-        session = self._superuser_session(node1)
-        session.execute("DROP TABLE ks.dropped")
-        session.execute("CREATE TABLE ks.dropped (k int PRIMARY KEY, v int)")
-        session.cluster.shutdown()
-        for node in (node1, node2):
-            self._assert_access(node, 'dse_user', refused=["SELECT * FROM ks.dropped"])
-
     def _check_schema_pull_from_dse(self, node1, node2):
         """
         The node in the DSE mode, down while a DSE 5.1 node makes a change, pulls it from DSE 5.1 at its start.
@@ -2221,8 +2106,8 @@ class Dse51RollbackMixin(DseRollbackMixin):
 
     def test_repair_refused_while_mixed(self):
         """
-        With one node in the DSE mode and two DSE 5.1 nodes, a repair started on the node in the mode, and one started
-        on a DSE 5.1 node, fail. Once the node is back on DSE 5.1, repair succeeds.
+        With one node in the DSE mode and two DSE 5.1 nodes, a repair a DSE 5.1 node starts fails at once, as the node in
+        the mode refuses DSE 5.1's repair messages. Once the node is back on DSE 5.1, repair succeeds.
         """
         self.prepare()
         node1, node2, node3 = self._start_dse_nodes()
@@ -2234,16 +2119,13 @@ class Dse51RollbackMixin(DseRollbackMixin):
 
         self.upgrade_to_starting_version(nodes=[node1])
         self.fixture_dtest_setup.ignore_log_patterns = tuple(self.fixture_dtest_setup.ignore_log_patterns) + (
-            "with which this release doesn't repair", 'Got negative replies from endpoints', r'Repair session .* failed',
-            # DSE 5.1's PREPARE, which the node answers with a failure
-            'Some nodes involved in repair are on an incompatible major version',
+            'repair message from a DSE 5.1 peer', 'Got negative replies from endpoints', r'Repair session .* failed',
             r'Repair .* failed', 'RepairException', 'Session completed with the following error')
-        with pytest.raises(ToolError, match="is a DSE 5.1 node, with which this release doesn't repair"):
-            node1.nodetool('repair -full ks')
         start = time.time()
-        with pytest.raises(ToolError, match='negative replies from endpoints'):
+        with pytest.raises(ToolError):
             node2.nodetool('repair -full ks')
         assert time.time() - start < 60, 'the repair DSE 5.1 started failed after {} s'.format(time.time() - start)
+        assert 'repair message from a DSE 5.1 peer' in node1.nodetool('compatstatus')[0]
 
         self.downgrade_to_version(self.test_version_metas[1], partial=True, nodes=(node1,))
         node2.nodetool('repair -full ks')
