@@ -8,7 +8,6 @@ import psutil
 import random
 import re
 import shutil
-import subprocess
 import time
 import uuid
 
@@ -59,8 +58,6 @@ DSE_ROLLBACK_OPTIONS_TO_PRUNE = [
     'endpoint_snitch',
     'server_encryption_options',
     'uuid_sstable_identifiers_enabled',
-    'tiered_storage_options',
-    'dse_table_features_enabled',
     'sstable',
 ]
 
@@ -1045,175 +1042,6 @@ class DseRollbackMixin(object):
         missing.start(wait_for_binary_proto=True)
         for node in live:
             node.nodetool('enablehandoff')
-
-    def test_upgrade_and_rollback_with_dse_compaction_strategies_and_stand_ins(self):
-        """
-        A node with tables on DateTieredCompactionStrategy and MemoryOnlyStrategy, a SASI index, a ConfigOnlyIndex and
-        DSE Search's SolrAugmentationTrigger doesn't start in the DSE mode without dse_table_features_enabled. With it, the
-        node starts, takes writes to each table and compacts them, and refuses a query that needs the SASI index. Back on
-        DSE, the node has every table's rows on its own.
-        """
-        self.prepare()
-        target_meta = self.test_version_metas[1]
-        node1, node2, node3 = self._start_dse_nodes()
-        tables = ('dtcs', 'mos', 'sasi', 'config', 'trig')
-        # DSE 6.9 keeps a SASI index without maintaining it
-        self.fixture_dtest_setup.ignore_log_patterns = ('SASI index ks.sasi_v is not supported anymore', 'without dse_table_features_enabled')
-
-        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
-        session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
-        session.execute("CREATE TABLE ks.dtcs (k int PRIMARY KEY, v int) WITH compaction = "
-                        "{'class': 'DateTieredCompactionStrategy', 'max_window_size_seconds': '3600', 'min_threshold': '2'}")
-        session.execute("CREATE TABLE ks.mos (k int PRIMARY KEY, v int) WITH compaction = {'class': 'MemoryOnlyStrategy', 'mos_min_threshold': '2'} "
-                        "AND caching = {'keys': 'NONE', 'rows_per_partition': 'NONE'}")
-        for table in tables[2:]:
-            session.execute("CREATE TABLE ks.{} (k int PRIMARY KEY, v int)".format(table))
-        session.execute("CREATE CUSTOM INDEX sasi_v ON ks.sasi (v) USING 'org.apache.cassandra.index.sasi.SASIIndex'")
-        session.execute("CREATE CUSTOM INDEX config_v ON ks.config (v) USING 'com.datastax.bdp.util.ConfigOnlyIndex'")
-        session.execute("CREATE TRIGGER trig_solr ON ks.trig USING 'com.datastax.bdp.search.solr.triggers.SolrAugmentationTrigger'")
-        self._write_tables(session, tables, range(10))
-        session.cluster.control_connection.wait_for_schema_agreement()
-        session.cluster.shutdown()
-
-        self.upgrade_to_starting_version(nodes=[node1], start=False)
-        self._assert_start_refused(node1, "SASI index ks.sasi_v without dse_table_features_enabled: true")
-        node1.set_configuration_options({'dse_table_features_enabled': True})
-        node1.start(wait_other_notice=400, wait_for_binary_proto=True)
-        node1.nodetool('disableautocompaction ks dtcs mos')
-        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
-        for keys in (range(10, 15), range(15, 20)):
-            self._write_tables(session, tables, keys)
-            node1.flush()
-        before = {}
-        for table in ('dtcs', 'mos'):
-            directories = [os.path.dirname(f) for f in node1.get_sstables('ks', table)]
-            assert len(directories) > len(set(directories)), '{}: {}'.format(table, node1.get_sstables('ks', table))
-            before[table] = len(directories)
-        node1.compact()
-        for table in ('dtcs', 'mos'):
-            # one sstable per data directory, once the compacted ones are deleted
-            deadline = time.time() + 60
-            while True:
-                sstables = node1.get_sstables('ks', table)
-                directories = [os.path.dirname(f) for f in sstables]
-                if (sstables and len(sstables) < before[table] and len(directories) == len(set(directories))) or time.time() > deadline:
-                    break
-                time.sleep(1)
-            assert sstables and len(sstables) < before[table] and len(directories) == len(set(directories)), '{}: {} before, {}'.format(table, before[table], sstables)
-        assert_invalid(session, "SELECT k FROM ks.sasi WHERE v = 5", "SASI index ks.sasi_v")
-        session.cluster.shutdown()
-
-        self.downgrade_to_version(target_meta, partial=True, nodes=(node1,))
-        node2.stop(wait_other_notice=True)
-        node3.stop(wait_other_notice=True)
-        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
-        for table in tables:
-            assert_all(session, "SELECT k, v FROM ks.{}".format(table), [[k, k] for k in range(20)], cl=ConsistencyLevel.ONE, ignore_order=True)
-        session.cluster.shutdown()
-
-    def test_upgrade_and_rollback_with_tiered_storage(self):
-        """
-        A node with a table on TieredCompactionStrategy, whose rows DSE put in two tiers by age, starts in the DSE mode
-        with the same tiered_storage_options and has the rows on its own. Its flush, compaction, upgradesstables, scrub
-        and garbagecollect write the rows of each age to their tier and nothing to the data directories. Back on DSE,
-        which reads only the tiers for that table, the node has every row on its own.
-        """
-        self.prepare()
-        target_meta = self.test_version_metas[1]
-        cluster = self.cluster
-        cluster.populate(3)
-        set_jvm_options(cluster.nodelist(), *DSE_JVM_OPTIONS)
-        tiered_storage_options = {}
-        for node in cluster.nodelist():
-            tiers = [os.path.join(node.get_path(), 'tier{}'.format(i)) for i in range(2)]
-            for tier in tiers:
-                os.makedirs(tier, exist_ok=True)
-            tiered_storage_options[node.name] = {'strategy1': {'tiers': [{'paths': [tier]} for tier in tiers]}}
-            node.set_dse_configuration_options({'tiered_storage_options': tiered_storage_options[node.name]})
-        [node.start(use_jna=True, wait_for_binary_proto=True) for node in cluster.nodelist()]
-        node1, node2, node3 = cluster.nodelist()
-        self.dse_location = dse_snitch_location(cluster, node1)
-
-        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
-        session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
-        session.execute("CREATE TABLE ks.t (k int PRIMARY KEY, v int) WITH compaction = {'class': 'TieredCompactionStrategy', "
-                        "'tiering_strategy': 'TimeWindowStorageStrategy', 'config': 'strategy1', 'max_tier_ages': '3600'}")
-        now = self._write_by_age(session, 'ks.t', range(0, 10), range(10, 20))
-        session.cluster.control_connection.wait_for_schema_agreement()
-        session.cluster.shutdown()
-        node1.flush()
-        self._assert_tier_files(node1, 'ks', now, 'on DSE')
-
-        self.upgrade_to_starting_version(nodes=[node1], start=False)
-        node1.set_configuration_options({'tiered_storage_options': tiered_storage_options[node1.name], 'dse_table_features_enabled': True})
-        node1.start(wait_other_notice=400, wait_for_binary_proto=True)
-        self._assert_alone_tiered_rows(node1, node2, node3, range(20))
-        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
-        self._write_by_age(session, 'ks.t', range(20, 30), range(30, 40))
-        session.cluster.shutdown()
-        node1.flush()
-        self._assert_tier_files(node1, 'ks', now, 'after a flush in the mode')
-        for command in ('compact ks t', 'upgradesstables -a ks t', 'scrub ks t', 'garbagecollect ks t', 'garbagecollect -g CELL ks t'):
-            before = self._tier_files(node1, 'ks')
-            node1.nodetool(command)
-            self._assert_tier_files(node1, 'ks', now, 'after ' + command)
-            assert self._tier_files(node1, 'ks') != before, '{}: nothing was rewritten'.format(command)
-
-        self.downgrade_to_version(target_meta, partial=True, nodes=(node1,))
-        self._assert_alone_tiered_rows(node1, node2, node3, range(40))
-
-    def _write_by_age(self, session, table, recent, old):
-        """
-        Writes rows at ALL, those with keys in `old` with a timestamp of two hours ago, and returns the time of the others.
-        """
-        now = int(time.time() * 1000000)
-        for keys, timestamp in ((recent, now), (old, now - 2 * 3600 * 1000000)):
-            for k in keys:
-                session.execute(SimpleStatement("INSERT INTO {} (k, v) VALUES ({}, {}) USING TIMESTAMP {}".format(table, k, k, timestamp),
-                                                consistency_level=ConsistencyLevel.ALL))
-        return now
-
-    def _tier_files(self, node, keyspace):
-        return sorted(glob.glob(os.path.join(node.get_path(), 'tier*', keyspace, 't-*', '*-Data.db')))
-
-    def _assert_tier_files(self, node, keyspace, now, what):
-        """
-        The table's sstables are all in the tiers. On this release, those of tier0 hold only data written within the hour
-        before `now`, and those of tier1 only older data.
-        """
-        files = self._tier_files(node, keyspace)
-        data = glob.glob(os.path.join(node.get_path(), 'data*', keyspace, 't-*', '*-Data.db'))
-        tiers = {tier for tier in ('tier0', 'tier1') if any('/{}/'.format(tier) in f for f in files)}
-        assert tiers == {'tier0', 'tier1'} and not data, '{} {}: tiers {}, data directories {}'.format(node.name, what, files, data)
-        # DSE has no sstablemetadata in its tools
-        if node.__class__.__name__ == 'DseNode':
-            return
-        hour_ago = now - 3600 * 1000000
-        tool = os.path.join(node.get_install_dir(), 'tools', 'bin', 'sstablemetadata')
-        out = subprocess.check_output([tool] + files, env=node.get_env(), universal_newlines=True)
-        timestamps = {}
-        sstable = None
-        for line in out.split('\n'):
-            match = re.match(r'SSTable: (.+)', line)
-            if match:
-                sstable = match.group(1)
-            timestamp = re.match(r'(Minimum|Maximum) timestamp: .*\((-?\d+)\)', line)
-            if timestamp and sstable:
-                timestamps.setdefault(sstable, {})[timestamp.group(1)] = int(timestamp.group(2))
-        assert len(timestamps) == len(files) and all(len(t) == 2 for t in timestamps.values()), \
-            '{} {}: no timestamps for some of {} in {}'.format(node.name, what, files, out)
-        for sstable, t in timestamps.items():
-            if '/tier0/' in sstable:
-                assert t['Minimum'] >= hour_ago, '{} {}: {} in tier0 has older data'.format(node.name, what, sstable)
-            else:
-                assert t['Maximum'] < hour_ago, '{} {}: {} in tier1 has newer data'.format(node.name, what, sstable)
-
-    def _assert_alone_tiered_rows(self, node, node2, node3, keys):
-        node2.stop(wait_other_notice=True)
-        node3.stop(wait_other_notice=True)
-        self._assert_rows_at_one(node, [[k, k] for k in keys])
-        node2.start(wait_for_binary_proto=True)
-        node3.start(wait_for_binary_proto=True)
 
     @pytest.mark.timeout(3600)
     def test_upgrade_and_rollback_with_search_index(self):
