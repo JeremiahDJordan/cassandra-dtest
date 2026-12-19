@@ -22,9 +22,9 @@ from cassandra.query import SimpleStatement
 from dtest import Tester, needs_cms_initialize
 from tools.misc import generate_ssl_stores, new_node
 from .dse_procedure import (DSE_JVM_OPTIONS, DSE_START_SCHEMA_READ_ERRORS, dse_snitch_location,
-                            dse_to_cc4_ignore_log_patterns, repair_after_upgrade, restore_environment,
+                            dse_to_cc4_ignore_log_patterns, repair_after_upgrade, restart_in_mode, restore_environment,
                             set_dse_internode_ssl, set_dse_location, set_dse_options, set_jvm_options,
-                            stop_dse_nodes_for_upgrade, use_dse_51_jdk)
+                            stop_dse_nodes_for_upgrade, use_dse_51_jdk, wait_for_dse_6_hints_files_gone)
 from .upgrade_manifest import (build_upgrade_pairs, jdk_compatible_steps,
                                current_4_0_x, current_4_1_x, current_5_0_x,
                                indev_trunk,
@@ -678,27 +678,25 @@ class TestUpgrade(Tester):
     def _leave_compatibility_mode(self, rolling):
         """
         Once every node runs converged core 5.0 in the storage_compatibility_mode of the upgrade path, restarts the nodes
-        in UPGRADING and then in NONE, as that path ends, a node at a time if `rolling`. Returns whether it did.
+        in UPGRADING and then in NONE, as that path ends, a node at a time if `rolling`. From DSE, the hints files DSE 6
+        wrote are delivered first, and the cluster is repaired once every node runs UPGRADING. Returns whether it did.
         """
         if 'storage_compatibility_mode' not in upgrade_options(self.test_version_metas[0], self.test_version_metas[-1]):
             return False
+        dse_mode = self.is_dse_mode_path()
+        nodes = self.cluster.nodelist()
+        if dse_mode:
+            wait_for_dse_6_hints_files_gone(nodes)
         for mode in ('UPGRADING', 'NONE'):
             self.cluster.set_configuration_options({'storage_compatibility_mode': mode})
-            nodes = self.cluster.nodelist()
             for group in ([[node] for node in nodes] if rolling else [nodes]):
                 if rolling:
                     time.sleep(60)
-                for node in group:
-                    node.drain()
-                    node.stop(wait_other_notice=False)
-                for node in group:
-                    logger.debug('Starting %s in storage_compatibility_mode %s' % (node.name, mode))
-                    node.set_configuration_options({'storage_compatibility_mode': mode})
-                    node.start(wait_other_notice=400, wait_for_binary_proto=True)
+                restart_in_mode(group, mode, dse_mode)
                 if rolling:
                     self._check_on_subprocs(self.fixture_dtest_setup.subprocs)
-        if self.is_dse_mode_path():
-            repair_after_upgrade(self.cluster)
+            if dse_mode and mode == 'UPGRADING':
+                repair_after_upgrade(self.cluster)
         return True
 
     def _log_current_ver(self, current_version_meta):

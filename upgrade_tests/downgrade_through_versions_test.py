@@ -29,9 +29,10 @@ from tools.misc import generate_ssl_stores
 from .dse_procedure import (DSE_6_9_STALE_VERSION_HINT_ERROR, DSE_JVM_OPTIONS, DSE_START_SCHEMA_READ_ERRORS,
                             GOSSIPING_PROPERTY_FILE_SNITCH,
                             assert_no_transaction_logs, dse_snitch_location, prepare_files_for_rollback_to_dse, repair_after_upgrade,
-                            restart_after_rollback_to_dse_6_9, set_auth_classes, set_dse_internode_ssl,
+                            restart_after_rollback_to_dse_6_9, restart_in_mode, set_auth_classes, set_dse_internode_ssl,
                             set_dse_location, set_dse_options, set_jvm_options, stop_dse_nodes_for_upgrade,
                             stop_nodes_for_rollback_to_dse, tiered_table_directories, wait_for_dse_hints_delivered,
+                            wait_for_dse_6_hints_files_gone,
                             restore_environment, use_dse_51_jdk, wait_for_hints_delivered, wait_for_hints_files_gone)
 from .upgrade_manifest import (build_downgrade_pairs,
                                CC4, CC5, DSE_5_1, DSE_6_8, DSE_6_9, DSE_FAMILIES, HCD_1, HCD_2, dse_mode_path,
@@ -2028,15 +2029,14 @@ class DseRollbackMixin(object):
         self.upgrade_to_starting_version()
         self._write_views(round=1)
         self._assert_views(coordinators=(node1, node3))
+        wait_for_dse_6_hints_files_gone(cluster.nodelist())
         for round, mode in enumerate(('UPGRADING', 'NONE'), start=2):
             for node in cluster.nodelist():
-                node.drain()
-                node.stop(wait_other_notice=False)
-                node.set_configuration_options({'storage_compatibility_mode': mode})
-                node.start(wait_other_notice=400, wait_for_binary_proto=True)
+                restart_in_mode([node], mode, dse_mode=True)
+            if mode == 'UPGRADING':
+                repair_after_upgrade(cluster)
             self._write_views(round=round)
             self._assert_views(coordinators=(node2, node4), in_none=mode == 'NONE')
-        repair_after_upgrade(cluster)
 
         session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
         session.execute("ALTER TABLE ks.t2 ADD n int")
