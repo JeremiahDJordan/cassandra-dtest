@@ -1,5 +1,4 @@
 import glob
-import json
 import logging
 import os
 import re
@@ -56,6 +55,12 @@ CLIENTS_STOPPED_WAIT = 15
 # the marker converged core 5.0 writes at its first start in a DSE compatibility mode, which refuses its start outside
 # the DSE modes until it is deleted
 DSE_UPGRADE_MARKER = os.path.join('metadata', 'dse-upgrade-in-progress')
+# the tables of system and system_schema that converged core 5.0 has and DSE 5.1 doesn't, whose files the rollback to
+# DSE 5.1 removes
+DSE_5_1_UNKNOWN_TABLES = {'system': ('paxos_repair_history', '_paxos_repair_state', 'peers_v2', 'peer_events_v2',
+                                     'sstable_activity_v2', 'table_estimates', 'available_ranges_v2',
+                                     'transferred_ranges_v2', 'view_builds_in_progress', 'repairs', 'top_partitions'),
+                          'system_schema': ('column_masks',)}
 
 
 def _wait_for_hints_delivered(node, command, none_left, timeout=300, undeliverable={}):
@@ -82,7 +87,7 @@ def _node_files(node, *patterns):
     return [f for p in patterns for f in glob.glob(os.path.join(node.get_path(), p), recursive=True) if os.path.isfile(f)]
 
 
-def _drain_and_stop(node, stop_args, kept_hints=()):
+def _drain_and_stop(node, stop_args, kept_hints):
     """
     Drains and stops the node, and checks that it left no hints files but those for the host ids of `kept_hints`, unless
     it is None.
@@ -136,10 +141,10 @@ def stop_dse_nodes_for_upgrade(nodes, dse_mode, **stop_args):
 
 def assert_no_transaction_logs(node):
     """
-    Checks that a stopped node left no transaction log in its data directories or in the tier directories the tests put
-    in the node's directory, as the procedure does before the node starts on another release.
+    Checks that a stopped node left no transaction log in its data directories, as the procedure does before the node
+    starts on another release or in another mode.
     """
-    txn_logs = _node_files(node, 'data*/**/*_txn_*.log', 'tier*/**/*_txn_*.log')
+    txn_logs = _node_files(node, 'data*/**/*_txn_*.log')
     assert not txn_logs, 'transaction logs left on {}: {}'.format(node.name, txn_logs)
 
 
@@ -231,21 +236,26 @@ def repair_after_upgrade(cluster, timeout=120):
 
 def restart_after_rollback_to_dse_6_9(cluster, rolled_back):
     """
-    Restarts the nodes one at a time once every node runs DSE 6.9 again, those that stayed on DSE first and those that
-    went back last, without DSE's JVM options, as the rollback to DSE 6.9 does: until then DSE 6.9 keeps a non-DSE
+    Restarts the nodes one at a time once every node runs DSE 6.9 again, each with client requests off and drained, those
+    that stayed on DSE first and those that went back last, without DSE's JVM options, as the rollback to DSE 6.9 does: until then DSE 6.9 keeps a non-DSE
     messaging version for a node that went back. Then checks that each node's last handshake with every other node is
-    in DSE's version and that repair passes.
+    in DSE's version, and repairs as the procedure does then: a full repair of each node's primary ranges, then of
+    system_distributed's.
     """
     nodes = cluster.nodelist()
     since = time.time()
     set_jvm_options(nodes)
     for node in [node for node in nodes if node not in rolled_back] + [node for node in nodes if node in rolled_back]:
-        node.stop(wait_other_notice=True)
+        node.nodetool('disablebinary')
+        time.sleep(CLIENTS_STOPPED_WAIT)
+        # the other DSE 6.9 nodes don't log a drained node as DOWN
+        _drain_and_stop(node, {'wait_other_notice': False}, kept_hints=None)
         node.start(wait_other_notice=True, wait_for_binary_proto=True)
     for node in nodes:
         _wait_for_dse_handshakes(node, [peer for peer in nodes if peer is not node], since)
     for node in nodes:
-        node.nodetool('repair -pr')
+        node.nodetool('repair -full -pr')
+        node.nodetool('repair -full -pr system_distributed')
 
 
 def _handshake_versions(node, since):
@@ -278,65 +288,52 @@ def _wait_for_dse_handshakes(node, peers, since, timeout=60):
         time.sleep(1)
 
 
-def stop_nodes_for_rollback_to_dse(nodes, **stop_args):
+def stop_nodes_for_rollback_to_dse(nodes, family, **stop_args):
     """
-    Stops converged core 5.0 nodes in a DSE compatibility mode to start them on the DSE release they came from, as the
-    rollback does: client requests off and their hints delivered while they are all up, then each drained and the files
-    DSE doesn't read deleted (compaction controller configurations and saved caches). The commit log segments and hints
-    files stay, as DSE replays and delivers them.
+    Stops converged core 5.0 nodes in the DSE compatibility mode of `family` to start them on that DSE release, as the
+    rollback in place does: their stored batches replayed, client requests off and their hints for the nodes on
+    converged core delivered, which DSE doesn't deliver, then each drained and the files DSE doesn't load removed. The
+    hints files for DSE nodes stay, as DSE delivers them.
     """
-    tiered_tables = tiered_table_directories(nodes[0])
     for node in nodes:
+        node.nodetool('replaybatchlog')
         node.nodetool('disablebinary')
+    time.sleep(CLIENTS_STOPPED_WAIT)
+    dse_hosts = {}
     for node in nodes:
-        wait_for_hints_delivered(node)
+        peers = {peer.address(): peer for peer in node.cluster.nodelist() if peer is not node}
+        dse_hosts[node.name] = []
+        for address, host_id in _host_ids(node).items():
+            if isinstance(peers.get(address), DseNode):
+                dse_hosts[node.name].append(host_id)
+            elif address in peers:
+                wait_for_hints_files_gone(node, host_id + '-*')
     for node in nodes:
-        _drain_and_stop(node, stop_args)
-        prepare_files_for_rollback_to_dse(node, tiered_tables)
+        _drain_and_stop(node, stop_args, kept_hints=dse_hosts[node.name])
+        prepare_files_for_rollback_to_dse(node, family)
 
 
-def tiered_table_directories(node):
+def prepare_files_for_rollback_to_dse(node, family):
     """
-    The directories, as <keyspace>/<table>-<id>, of the tables on TieredCompactionStrategy in the schema of a node that
-    takes CQL requests.
-    """
-    # the default superuser, where dse.yaml enables authentication
-    options = ['-u', 'cassandra', '-p', 'cassandra'] if node.cluster._dse_config_options.get('authentication_options', {}).get('enabled') else None
-    out, _, _ = node.run_cqlsh(cmds='PAGING OFF; SELECT JSON keyspace_name, table_name, id, compaction FROM system_schema.tables;',
-                               cqlsh_options=options)
-    tables = []
-    for line in out.splitlines():
-        line = line.strip()
-        if line.startswith('{'):
-            table = json.loads(line)
-            if table['compaction'].get('class', '').split('.')[-1] == 'TieredCompactionStrategy':
-                tables.append(os.path.join(table['keyspace_name'], '{}-{}'.format(table['table_name'], table['id'].replace('-', ''))))
-    return tables
-
-
-def assert_no_tiered_sstables_in_data_directories(node, tiered_tables):
-    """
-    Checks that a stopped node has no sstable in its data directories of the given tables, those on
-    TieredCompactionStrategy, as the rollback does. Without them, as when no node was up to give the schema, the tables
-    are those with a directory in the tier directories the tests put in the node's directory, which misses a table on
-    the strategy without one on this node.
-    """
-    if tiered_tables is None:
-        tiered_tables = [os.path.join(*d.split(os.sep)[-2:]) for d in glob.glob(os.path.join(node.get_path(), 'tier*', '*', '*'))]
-    data = _node_files(node, *[os.path.join('data*', table, '*-Data.db') for table in tiered_tables])
-    assert not data, 'sstables of tables on TieredCompactionStrategy left in the data directories of {}: {}'.format(node.name, data)
-
-
-def prepare_files_for_rollback_to_dse(node, tiered_tables):
-    """
-    Checks that a stopped node in a DSE compatibility mode left no transaction log and no sstable of the given tables on
-    TieredCompactionStrategy in its data directories, and deletes the files DSE doesn't read, as the rollback does after
-    a drain or a crash.
+    Checks that a stopped node in a DSE compatibility mode left no transaction log, and removes the files that DSE of
+    `family` doesn't load, as the rollback in place does: the saved caches, and for DSE 6 the files of the import of its
+    node metadata and the Paxos repair state, for DSE 5.1 the commit log segments of the mode, which it doesn't read, and
+    the files of the tables of system and system_schema it doesn't have.
     """
     assert_no_transaction_logs(node)
-    assert_no_tiered_sstables_in_data_directories(node, tiered_tables)
-    for f in _node_files(node, 'metadata/*-controller-config.JSON', 'saved_caches/*'):
+    removed = ['saved_caches/*']
+    if family == DSE_5_1:
+        removed.append(os.path.join('commitlogs', 'CommitLog-7-*.log'))
+        for keyspace, tables in DSE_5_1_UNKNOWN_TABLES.items():
+            removed.extend(os.path.join(d, '*') for d in glob.glob(os.path.join(node.get_path(), 'data*', keyspace, '*'))
+                           if os.path.basename(d).split('-')[0] in tables)
+    else:
+        removed.extend(os.path.join('metadata', 'nodes', name) for name in ('.imported-by-hcd', '.hcd-import-marker.tmp', 'local.txn'))
+    for f in _node_files(node, *removed):
         os.remove(f)
+    if family != DSE_5_1:
+        for directory in glob.glob(os.path.join(node.get_path(), 'data*', 'system', '_paxos_repair_state')):
+            shutil.rmtree(directory)
 
 
 def dse_snitch_location(cluster, node):

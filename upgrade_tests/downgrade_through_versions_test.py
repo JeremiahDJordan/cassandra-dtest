@@ -29,8 +29,7 @@ from .dse_procedure import (DSE_6_9_STALE_VERSION_HINT_ERROR, DSE_JVM_OPTIONS, D
                             assert_no_transaction_logs, dse_snitch_location, prepare_files_for_rollback_to_dse, repair_after_upgrade,
                             restart_after_rollback_to_dse_6_9, restart_in_mode, set_auth_classes, set_dse_internode_ssl,
                             set_dse_location, set_dse_options, set_jvm_options, stop_dse_nodes_for_upgrade,
-                            stop_nodes_for_rollback_to_dse, tiered_table_directories, wait_for_dse_hints_delivered,
-                            wait_for_dse_6_hints_files_gone,
+                            stop_nodes_for_rollback_to_dse, wait_for_dse_hints_delivered, wait_for_dse_6_hints_files_gone,
                             restore_environment, use_dse_51_jdk, wait_for_hints_delivered, wait_for_hints_files_gone)
 from .upgrade_manifest import (build_downgrade_pairs,
                                CC4, CC5, DSE_5_1, DSE_6_8, DSE_6_9, DSE_FAMILIES, HCD_1, HCD_2, dse_mode_path,
@@ -343,13 +342,11 @@ class TestDowngrade(Tester):
         if killed:
             assert not any(node.is_running() for node in nodes)
             if to_dse:
-                running = [node for node in self.cluster.nodelist() if node.is_running()]
-                tiered_tables = tiered_table_directories(running[0]) if running else None
                 for node in nodes:
-                    prepare_files_for_rollback_to_dse(node, tiered_tables)
+                    prepare_files_for_rollback_to_dse(node, version_meta.family)
         elif to_dse:
             logger.debug('Shutting down nodes: ' + ', '.join(node.name for node in nodes))
-            stop_nodes_for_rollback_to_dse(nodes, wait_other_notice=False)
+            stop_nodes_for_rollback_to_dse(nodes, version_meta.family, wait_other_notice=False)
         else:
             for node in nodes:
                 logger.debug('Flushing node: ' + node.name)
@@ -722,7 +719,7 @@ class DseRollbackMixin(object):
             self.fixture_dtest_setup.ignore_log_patterns = tuple(self.fixture_dtest_setup.ignore_log_patterns) + (
                 r'\[ks\.t\.\S+\] (Error while flushing index|Failed to complete an index build).*VectorPostings\.computeRowIds',)
             restart_after_rollback_to_dse_6_9(self.cluster, [node1])
-        else:
+        elif target_meta.family == DSE_5_1:
             node2.nodetool('repair repaired')
         for node in (node1, node2, node3):
             session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
@@ -735,9 +732,9 @@ class DseRollbackMixin(object):
         """
         A DSE node holding unflushed writes and hints for the two other replicas, which are down, is killed and started in
         the DSE mode, with no drain and its commit log segments and hints files left in place: it has the writes on its
-        own, keeps none of DSE's segments, and delivers DSE's hints. Killed in the same state in the mode and started on
-        DSE again, it has every write on its own, keeps none of the mode's segments, and DSE delivers the mode's hints.
-        Each replica then has every row on its own.
+        own, keeps none of DSE's segments, and delivers DSE's hints. Killed in the same state in the mode and rolled back
+        to DSE, it has every write on its own, keeps none of the mode's segments, and DSE delivers the mode's hints. Each
+        replica then has every row on its own.
         """
         self.prepare()
         target_meta = self.test_version_metas[1]
@@ -763,7 +760,7 @@ class DseRollbackMixin(object):
 
         node1.start(wait_for_binary_proto=True)
         segments = self._write_and_kill(node1, (), range(10, 20), 200, self.MODE_SEGMENTS, self.MODE_HINTS)
-        self.downgrade_to_version(target_meta, partial=True, nodes=(node1,), killed=True)
+        self._roll_back_killed_node(node1, target_meta)
         rows = [[k, 'v{}'.format(k)] for k in range(20)]
         self._assert_killed_node_rows(node1, rows, segments)
         node2.start(wait_for_binary_proto=True)
@@ -814,6 +811,12 @@ class DseRollbackMixin(object):
         self.fixture_dtest_setup.ignore_log_patterns = tuple(self.fixture_dtest_setup.ignore_log_patterns) + (
             r'Unknown exception caught while attempting to update MaterializedView',
             r'Unexpected error during execution of request WRITES\.WRITE')
+
+    def _roll_back_killed_node(self, node, target_meta):
+        """
+        Rolls back a node killed in the DSE mode: DSE 6 starts on the files it left.
+        """
+        self.downgrade_to_version(target_meta, partial=True, nodes=(node,), killed=True)
 
     def _kill_after_commit_log_sync(self, node):
         # the periodic commit log sync runs every 10 seconds
@@ -1982,10 +1985,11 @@ class DseRollbackMixin(object):
 
 class Dse51RollbackMixin(DseRollbackMixin):
     """
-    DseRollbackMixin for a rollback to DSE 5.1, which writes the commit log segments and hints files of the DSE mode and
-    has legacy secondary indexes but no storage-attached ones.
+    DseRollbackMixin for a rollback to DSE 5.1, which writes the hints files of the DSE mode but doesn't read its commit
+    log segments, and has legacy secondary indexes but no storage-attached ones.
     """
     DSE_SEGMENTS, DSE_HINTS = DseRollbackMixin.MODE_SEGMENTS, DseRollbackMixin.MODE_HINTS
+    MODE_SEGMENTS = 'CommitLog-7-*'
     INDEX_ON_V = "CREATE INDEX ON ks.t (v)"
     SCHEMA_CHANGES = [statement.replace("CREATE CUSTOM INDEX t_v ON {ks}.t (v) USING 'StorageAttachedIndex' WITH OPTIONS = {{'case_sensitive': 'false'}}",
                                         "CREATE INDEX t_v ON {ks}.t (v)") for statement in SCHEMA_CHANGES] + [
@@ -2016,6 +2020,14 @@ class Dse51RollbackMixin(DseRollbackMixin):
     # an upgraded node in DSE_5_1 refuses TRUNCATE, and DSE 5.1 doesn't read the commit log a node in the mode writes
     test_rollback_after_truncate = None
     test_rollback_of_killed_node_after_truncate = None
+
+    def _roll_back_killed_node(self, node, target_meta):
+        """
+        Rolls back a node killed in the DSE mode as the procedure does when DSE 5.1 can't replay what the node left: the
+        node starts in the mode again and is drained before its rollback.
+        """
+        node.start(wait_for_binary_proto=True)
+        self.downgrade_to_version(target_meta, partial=True, nodes=(node,))
 
     def test_legacy_view_while_mixed(self):
         """
