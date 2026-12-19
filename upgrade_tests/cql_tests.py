@@ -5742,6 +5742,8 @@ class TestCQL(UpgradeTester):
         Test that creates and populate a simple materialized view.
         @jira_ticket CASSANDRA-13382
         """
+        if self.is_dse_mode_path():
+            pytest.skip('the DSE modes refuse to start a node whose schema holds a materialized view')
         # DSE has views on and no option for them; an upgraded node checks it only when a view is created
         cursor = self.prepare(extra_config_options=None if self.UPGRADE_PATH.starting_meta.family in DSE_FAMILIES
                               else {'enable_materialized_views': 'true'})
