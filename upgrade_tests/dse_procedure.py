@@ -53,6 +53,9 @@ STATUS_HOST_ID = re.compile(r'^[UD?][A-Z]\s+(\S+)\s.*?\s([0-9a-f]{8}-[0-9a-f]{4}
 # how long the procedure waits after a node stops taking client requests before its hints are checked and it is
 # drained: the requests in flight finish, and the hints they wrote are flushed to their files
 CLIENTS_STOPPED_WAIT = 15
+# the marker converged core 5.0 writes at its first start in a DSE compatibility mode, which refuses its start outside
+# the DSE modes until it is deleted
+DSE_UPGRADE_MARKER = os.path.join('metadata', 'dse-upgrade-in-progress')
 
 
 def _wait_for_hints_delivered(node, command, none_left, timeout=300, undeliverable={}):
@@ -170,9 +173,46 @@ def wait_for_hints_delivered(node):
     _wait_for_hints_delivered(node, 'listpendinghints', 'This node does not have any pending hints')
 
 
+def restart_in_mode(nodes, mode, dse_mode):
+    """
+    Restarts the nodes together in `mode`, UPGRADING or NONE, as the switch out of a compatibility mode does: each
+    drained and stopped, then started. From a DSE compatibility mode (`dse_mode`), client requests are turned off before
+    the drain, and the switch to UPGRADING checks that a node left no transaction log, deletes its DSE upgrade marker and
+    turns off streams of entire sstables, which nodes still in the mode refuse, until the switch to NONE.
+    """
+    for node in nodes:
+        if dse_mode:
+            node.nodetool('disablebinary')
+            time.sleep(CLIENTS_STOPPED_WAIT)
+            _drain_and_stop(node, {'wait_other_notice': False}, kept_hints=None)
+        else:
+            node.drain()
+            node.stop(wait_other_notice=False)
+    for node in nodes:
+        if dse_mode and mode == 'UPGRADING':
+            assert_no_transaction_logs(node)
+            os.remove(os.path.join(node.get_path(), DSE_UPGRADE_MARKER))
+            node.set_configuration_options({'stream_entire_sstables': False})
+        elif dse_mode:
+            node.set_configuration_options({'stream_entire_sstables': None}, delete_empty=True)
+        logger.debug('Starting %s in storage_compatibility_mode %s' % (node.name, mode))
+        node.set_configuration_options({'storage_compatibility_mode': mode})
+        node.start(wait_other_notice=400, wait_for_binary_proto=True)
+
+
+def wait_for_dse_6_hints_files_gone(nodes):
+    """
+    Waits until no node holds a hints file DSE 6 wrote, as the switch to UPGRADING does before its first restart: a node
+    outside the DSE 6 modes doesn't load them.
+    """
+    for node in nodes:
+        wait_for_hints_files_gone(node, '*-v1.hints')
+
+
 def repair_after_upgrade(cluster, timeout=120):
     """
-    Repairs the cluster once every node runs in NONE and they agree on one schema version, as the upgrade from DSE ends.
+    Repairs the cluster once every node runs in UPGRADING and they agree on one schema version, as the switch to
+    UPGRADING ends: a full repair of each node's primary ranges, then of system_distributed's.
     """
     nodes = cluster.nodelist()
     deadline = time.time() + timeout
@@ -186,6 +226,7 @@ def repair_after_upgrade(cluster, timeout=120):
         time.sleep(1)
     for node in nodes:
         node.nodetool('repair -full -pr')
+        node.nodetool('repair -full -pr system_distributed')
 
 
 def restart_after_rollback_to_dse_6_9(cluster, rolled_back):
