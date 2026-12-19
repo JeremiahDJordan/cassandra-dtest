@@ -3815,6 +3815,28 @@ class TestCQL(UpgradeTester):
         mismatches = self._read_at_all_through_each_node(cursor, cases)
         assert not mismatches, 'digest mismatches: {}'.format(mismatches)
 
+    def test_projected_read_digest(self):
+        """
+        Reads at ALL of a regular column of a row whose other regular column is set, through either node with no digest
+        mismatch, from memtables and sstables, also through a node that isn't a replica: a row without clustering
+        columns, and a row with one, read by its clustering key and with its whole partition.
+        """
+        if self.RF == 1:
+            pytest.skip('a read at ALL compares digests only with several replicas')
+        if not self.is_dse_mode_path():
+            pytest.skip('the DSE modes digest the columns a read selects as DSE does')
+        cursor = self.prepare()
+        cursor.execute("CREATE KEYSPACE ks2 WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 2}")
+        for keyspace in ('ks', 'ks2'):
+            cursor.execute("CREATE TABLE {}.p (k int PRIMARY KEY, a int, b int)".format(keyspace))
+            cursor.execute("CREATE TABLE {}.pc (k int, c int, a int, b int, PRIMARY KEY (k, c))".format(keyspace))
+        # (writes, query, rows)
+        cases = [(["INSERT INTO {ks}.p (k, a, b) VALUES ({k}, 1, 2)"], "SELECT a FROM {ks}.p WHERE k = {k}", [[1]]),
+                 (["INSERT INTO {ks}.pc (k, c, a, b) VALUES ({k}, 1, 1, 2)"], "SELECT a FROM {ks}.pc WHERE k = {k} AND c = 1", [[1]]),
+                 (["INSERT INTO {ks}.pc (k, c, a, b) VALUES ({k}, 1, 1, 2)"], "SELECT a FROM {ks}.pc WHERE k = {k}", [[1]])]
+        mismatches = self._read_at_all_through_each_node(cursor, cases)
+        assert not mismatches, 'digest mismatches: {}'.format(mismatches)
+
     def test_static_content_without_static_columns(self):
         """
         Reads at ALL that select no static column, through either node with no digest mismatch, from memtables and
