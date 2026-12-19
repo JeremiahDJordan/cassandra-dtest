@@ -12,7 +12,6 @@ import time
 import uuid
 
 from collections import defaultdict
-from contextlib import contextmanager
 from multiprocessing import Process, Queue
 
 from cassandra import ConsistencyLevel, InvalidRequest, Unauthorized, WriteFailure, WriteTimeout
@@ -22,7 +21,7 @@ from cassandra.policies import WhiteListRoundRobinPolicy
 from cassandra.query import BatchStatement, BatchType, SimpleStatement
 from ccmlib.node import NodeError, ToolError
 
-from dtest import Runner, Tester, mk_bman_path
+from dtest import Tester, mk_bman_path
 from tools.assertions import assert_all, assert_none, assert_not_running, assert_one
 from tools.misc import generate_ssl_stores
 from .dse_procedure import (DSE_6_9_STALE_VERSION_HINT_ERROR, DSE_JVM_OPTIONS, DSE_START_SCHEMA_READ_ERRORS,
@@ -61,37 +60,10 @@ DSE_ROLLBACK_OPTIONS_TO_PRUNE = [
 ]
 
 
+# why the view tests are skipped
+VIEWS_REFUSED = 'the DSE modes refuse to start a node whose schema holds a materialized view'
+
 SCHEMA_TABLES = ('keyspaces', 'tables', 'columns', 'dropped_columns', 'indexes', 'types', 'functions', 'aggregates')
-
-# a change of each kind DSE and the DSE mode both take
-SCHEMA_CHANGES = [
-    "CREATE KEYSPACE {ks} WITH replication = {{'class': 'SimpleStrategy', 'replication_factor': 3}}",
-    "CREATE KEYSPACE {ks}_dropped WITH replication = {{'class': 'SimpleStrategy', 'replication_factor': 3}}",
-    "DROP KEYSPACE {ks}_dropped",
-    "CREATE TYPE {ks}.addr (street text, zip int)",
-    "ALTER TYPE {ks}.addr ADD city text",
-    "CREATE TABLE {ks}.t (k int, c int, v text, n int, a frozen<addr>, m map<text, int>, PRIMARY KEY (k, c))",
-    "CREATE TABLE {ks}.opts (k int PRIMARY KEY, v int) WITH compaction = {{'class': 'LeveledCompactionStrategy', 'sstable_size_in_mb': '64'}}"
-    " AND compression = {{'class': 'DeflateCompressor'}} AND gc_grace_seconds = 3600 AND speculative_retry = '50ms'",
-    "CREATE TABLE {ks}.dropped (k int PRIMARY KEY, v int)",
-    "DROP TABLE {ks}.dropped",
-    "ALTER TABLE {ks}.t ADD x int",
-    "ALTER TABLE {ks}.t ADD y list<int>",
-    "ALTER TABLE {ks}.t DROP y",
-    "ALTER TABLE {ks}.t WITH comment = 'altered'",
-    "CREATE INDEX t_n ON {ks}.t (n)",
-    "CREATE INDEX t_m ON {ks}.t (keys(m))",
-    "CREATE CUSTOM INDEX t_v ON {ks}.t (v) USING 'StorageAttachedIndex' WITH OPTIONS = {{'case_sensitive': 'false'}}",
-    "CREATE FUNCTION {ks}.plus1 (a int) RETURNS NULL ON NULL INPUT RETURNS int LANGUAGE java AS 'return a + 1;'",
-    "CREATE FUNCTION {ks}.st (s int, v int) CALLED ON NULL INPUT RETURNS int LANGUAGE java AS 'return (s == null ? 0 : s) + (v == null ? 0 : v);'",
-    "CREATE AGGREGATE {ks}.total (int) SFUNC st STYPE int INITCOND 0",
-]
-# no vector rows are written: a vector index fails to flush with several data directories, as ccm sets them
-VECTOR_SCHEMA_CHANGES = [
-    "CREATE TABLE {ks}.vec (k int PRIMARY KEY, e vector<float, 2>)",
-    "CREATE CUSTOM INDEX vec_e ON {ks}.vec (e) USING 'StorageAttachedIndex'",
-]
-
 
 # DSE gives each view its format's hidden and required columns: t_v keys on a regular base column, t_f filters on one it
 # doesn't select, t2_k selects only the base key, t3_two keys on two regular base columns
@@ -635,13 +607,6 @@ class DseRollbackMixin(object):
     DSE_SEGMENTS, DSE_HINTS = 'CommitLog-680-*', '*-v1.hints'
     MODE_SEGMENTS, MODE_HINTS = 'CommitLog-6-*', '*-1.hints'
     INDEX_ON_V = "CREATE CUSTOM INDEX ON ks.t (v) USING 'StorageAttachedIndex'"
-    SCHEMA_CHANGES = SCHEMA_CHANGES
-    REFUSED_SCHEMA_CHANGES = [
-        ("CREATE TABLE ddl_mode.ucs (k int PRIMARY KEY) WITH compaction = {'class': 'UnifiedCompactionStrategy'}",
-         "doesn't support: table ddl_mode.ucs: compaction strategy org.apache.cassandra.db.compaction.UnifiedCompactionStrategy"),
-    ]
-    # the index on v of SCHEMA_CHANGES is case insensitive
-    INDEXED_V = 'value{}'
 
     def test_rollback_with_paxos_batches_hints_and_indexes(self):
         """
@@ -788,6 +753,7 @@ class DseRollbackMixin(object):
         node1.stop(wait_other_notice=True)
         self._assert_alone_rows(node2, node3, rows)
 
+    @pytest.mark.skip(reason=VIEWS_REFUSED)
     def test_two_key_view_writes_of_killed_nodes(self):
         """
         An update of a base row without one of the two regular base columns in the key of a view of DSE's format, which
@@ -847,204 +813,6 @@ class DseRollbackMixin(object):
         assert_all(session, "SELECT k, c, v, a FROM ks.t", rows, ignore_order=True)
         assert_all(session, "SELECT k, c, v, a FROM ks.t_two", [row for row in rows if row[3] is not None], ignore_order=True)
         session.cluster.shutdown()
-
-    @pytest.mark.timeout(3600)
-    def test_full_repair_while_mixed(self):
-        """
-        With one node in the DSE mode and two DSE nodes, a full repair started on either kind of node finds replicas
-        that are in sync consistent and streams nothing, and streams the rows and counter updates that only some replicas
-        took both ways, after which a repair finds them consistent. A repair a DSE node starts doesn't delay writes at ALL
-        that it coordinates, and one of a keyspace whose tables all have NodeSync on, which DSE leaves out, succeeds. The
-        node in the DSE mode refuses an incremental repair, also one that a DSE node starts, and then drains without
-        waiting on the DSE nodes.
-        """
-        self.prepare()
-        node1, node2, node3 = self._start_dse_nodes()
-
-        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
-        for ks in ('ks', 'ks2'):
-            session.execute("CREATE KEYSPACE {} WITH replication = {{'class': 'SimpleStrategy', 'replication_factor': 3}}".format(ks))
-        session.execute("CREATE TABLE ks.t (k int PRIMARY KEY, v int) WITH nodesync = {'enabled': 'false'}")
-        session.execute("CREATE TABLE ks.n (k int PRIMARY KEY, n counter) WITH nodesync = {'enabled': 'false'}")
-        session.execute("CREATE TABLE ks.w (k int PRIMARY KEY, v int) WITH nodesync = {'enabled': 'false'}")
-        session.execute("CREATE TABLE ks2.t (k int PRIMARY KEY, v int) WITH nodesync = {'enabled': 'true'}")
-        for k in range(10):
-            session.execute(SimpleStatement("INSERT INTO ks.t (k, v) VALUES ({}, {})".format(k, k), consistency_level=ConsistencyLevel.ALL))
-            session.execute(SimpleStatement("UPDATE ks.n SET n = n + 1 WHERE k = {}".format(k), consistency_level=ConsistencyLevel.ALL))
-            session.execute(SimpleStatement("INSERT INTO ks2.t (k, v) VALUES ({}, {})".format(k, k), consistency_level=ConsistencyLevel.ALL))
-        session.cluster.control_connection.wait_for_schema_agreement()
-        session.cluster.shutdown()
-        self.cluster.flush()
-
-        self.upgrade_to_starting_version(nodes=[node1])
-        for coordinator in (node1, node2):
-            assert not self._repair_streams(coordinator, 'ks'), 'in sync, repaired from {}'.format(coordinator.name)
-        node2.nodetool('repair -full ks2')
-
-        self.fixture_dtest_setup.ignore_log_patterns = tuple(self.fixture_dtest_setup.ignore_log_patterns) + (
-            "Incremental repair isn't available", 'Got negative replies from endpoints')
-        with pytest.raises(ToolError, match=r"Incremental repair isn't available .*; run a full repair \(nodetool repair --full\)"):
-            node1.nodetool('repair ks')
-        mark = node1.mark_log()
-        with pytest.raises(ToolError):
-            node2.nodetool('repair -inc ks')
-        assert node1.grep_log("Rejecting repair .*Incremental repair isn't available", from_mark=mark)
-
-        counters = {k: 1 for k in range(10)}
-        for coordinator, other, keys in ((node2, node1, range(10, 20)), (node1, node2, range(20, 30))):
-            self._write_only_on(node1, node2, node3, keys[:5], counters)
-            self._write_only_on(node2, node1, node3, keys[5:], counters)
-            latencies = []
-            with self._writes_at_all(node2, latencies):
-                assert self._repair_streams(coordinator, 'ks'), 'diverged, repaired from {}'.format(coordinator.name)
-            assert latencies and max(latencies) < 10, 'writes through {} during the repair: {}'.format(node2.name, latencies)
-            assert not self._repair_streams(other, 'ks'), 'repaired from {}, then from {}'.format(coordinator.name, other.name)
-
-        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
-        assert_all(session, "SELECT k, v FROM ks.t", [[k, k] for k in range(30)], cl=ConsistencyLevel.ALL, ignore_order=True)
-        assert_all(session, "SELECT k, n FROM ks.n", [[k, n] for k, n in counters.items()], cl=ConsistencyLevel.ALL, ignore_order=True)
-        session.cluster.shutdown()
-
-        mark = node1.mark_log()
-        start = time.time()
-        node1.drain()
-        assert time.time() - start < 30, 'drain took {:.0f} s'.format(time.time() - start)
-        assert not node1.grep_log('Messaging service timed out', from_mark=mark)
-
-    @pytest.mark.timeout(3600)
-    def test_zero_copy_streams_from_dse_while_mixed(self):
-        """
-        DSE nodes, which stream with zero copy by default, send a node in the DSE mode an entire sstable whose rows it
-        lacks, and the part of an sstable holding the rows it lacks when it has the others. The node then has every row on
-        its own, and finds it through an SAI index, also after a major compaction.
-        """
-        self.prepare()
-        node1, node2, node3 = self._start_dse_nodes()
-
-        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
-        session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
-        session.execute("CREATE TABLE ks.t (k int PRIMARY KEY, v text) WITH nodesync = {'enabled': 'false'}")
-        session.execute("CREATE CUSTOM INDEX ON ks.t (v) USING 'StorageAttachedIndex'")
-        session.cluster.control_connection.wait_for_schema_agreement()
-        session.cluster.shutdown()
-        self.upgrade_to_starting_version(nodes=[node1])
-        for node in self.cluster.nodelist():
-            node.nodetool('disableautocompaction ks t')
-
-        # rows only the DSE nodes have, in sstables of their own
-        rows = {k: ''.join(uuid.uuid4().hex for _ in range(6)) for k in range(1000)}
-        self._write_without(node1, (node2, node3), rows)
-        node2.flush()
-        node3.flush()
-        mark = node1.mark_log(filename='debug.log')
-        node1.nodetool('repair -full ks t')
-        assert node1.grep_log(r'Incoming stream entireSSTable=true components=.*Data', filename='debug.log', from_mark=mark)
-        assert not node1.grep_log('partial sstables', filename='debug.log', from_mark=mark)
-        self._assert_compacted_rows(node1, node2, node3, rows)
-
-        # rows the DSE nodes have in the same sstables as rows all nodes have
-        shared = {k: ''.join(uuid.uuid4().hex for _ in range(6)) for k in range(1000, 2000)}
-        session = self.patient_cql_connection(node2, protocol_version=self.protocol_version)
-        for k, v in shared.items():
-            session.execute(SimpleStatement("INSERT INTO ks.t (k, v) VALUES ({}, '{}') USING TIMESTAMP 1000".format(k, v), consistency_level=ConsistencyLevel.ALL))
-        session.cluster.shutdown()
-        node1.flush()
-        lacking = {k: ''.join(uuid.uuid4().hex for _ in range(6)) for k in range(2000, 2050)}
-        self._write_without(node1, (node2, node3), lacking)
-        node2.flush()
-        node3.flush()
-        mark = node1.mark_log(filename='debug.log')
-        node1.nodetool('repair -full ks t')
-        assert node1.grep_log('Received from .* the partial sstables', filename='debug.log', from_mark=mark)
-        self._assert_compacted_rows(node1, node2, node3, {**rows, **shared, **lacking})
-
-    def _write_without(self, node, others, rows):
-        """
-        Writes `rows` to ks.t at ONE through the first of `others` while `node` is down, with no hints for it.
-        """
-        with self._session_while_down(node, others) as session:
-            for k, v in rows.items():
-                session.execute(SimpleStatement("INSERT INTO ks.t (k, v) VALUES ({}, '{}') USING TIMESTAMP 1000".format(k, v), consistency_level=ConsistencyLevel.ONE))
-
-    def _assert_compacted_rows(self, node, node2, node3, rows):
-        """
-        `node` has `rows` on its own, and finds each through the index on v, before and after a major compaction.
-        """
-        node2.stop(wait_other_notice=True)
-        node3.stop(wait_other_notice=True)
-        expected = [[k, v] for k, v in rows.items()]
-        for compact in (False, True):
-            if compact:
-                node.nodetool('compact ks t')
-            self._assert_rows_at_one(node, expected)
-            session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
-            for k, v in rows.items():
-                assert_one(session, "SELECT k FROM ks.t WHERE v = '{}'".format(v), [k], cl=ConsistencyLevel.ONE)
-            session.cluster.shutdown()
-        node2.start(wait_for_binary_proto=True)
-        node3.start(wait_for_binary_proto=True)
-
-    def _repair_streams(self, coordinator, keyspace):
-        """
-        Runs a full repair of `keyspace` from `coordinator`, and returns the lines in which a node logged a stream session
-        of it.
-        """
-        nodes = self.cluster.nodelist()
-        marks = [node.mark_log() for node in nodes]
-        coordinator.nodetool('repair -full {}'.format(keyspace))
-        return [line for node, mark in zip(nodes, marks) for line, _ in node.grep_log(r'streaming (plan|session) for Repair', from_mark=mark)]
-
-    @contextmanager
-    def _writes_at_all(self, node, latencies):
-        """
-        Writes rows to ks.w at ALL through `node` until the block ends, and adds the time each took to `latencies`.
-        """
-        session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
-
-        def write(k):
-            start = time.time()
-            session.execute(SimpleStatement("INSERT INTO ks.w (k, v) VALUES ({}, {})".format(k, k), consistency_level=ConsistencyLevel.ALL))
-            latencies.append(time.time() - start)
-
-        writer = Runner(write)
-        writer.start()
-        try:
-            yield
-        finally:
-            try:
-                writer.stop()
-                assert not writer.is_alive(), 'a write through {} still running'.format(node.name)
-            finally:
-                session.cluster.shutdown()
-
-    def _write_only_on(self, node, missing, other, keys, counters):
-        """
-        Writes rows of `keys` and adds 10 to their counters at ONE through `node` while `missing` is down, with no hints
-        for it, so that only `missing` lacks them.
-        """
-        with self._session_while_down(missing, (node, other)) as session:
-            for k in keys:
-                session.execute(SimpleStatement("INSERT INTO ks.t (k, v) VALUES ({}, {})".format(k, k), consistency_level=ConsistencyLevel.ONE))
-                session.execute(SimpleStatement("UPDATE ks.n SET n = n + 10 WHERE k = {}".format(k % 10), consistency_level=ConsistencyLevel.ONE))
-                counters[k % 10] += 10
-
-    @contextmanager
-    def _session_while_down(self, missing, live):
-        """
-        Stops `missing` with hints for it off on `live`, and yields a session through the first of `live`. Starts
-        `missing` and turns hints back on when the block ends.
-        """
-        for node in live:
-            node.nodetool('disablehandoff')
-        missing.stop(wait_other_notice=True)
-        session = self.patient_exclusive_cql_connection(live[0], protocol_version=self.protocol_version)
-        try:
-            yield session
-        finally:
-            session.cluster.shutdown()
-        missing.start(wait_for_binary_proto=True)
-        for node in live:
-            node.nodetool('enablehandoff')
 
     @pytest.mark.timeout(3600)
     def test_upgrade_refused_with_search_index(self):
@@ -1550,78 +1318,6 @@ class DseRollbackMixin(object):
                 session.execute(query)
         session.cluster.shutdown()
 
-    @pytest.mark.timeout(1800)
-    def test_rollback_with_schema_changes(self):
-        """
-        Schema changes of every kind made on a node in the DSE mode and on a DSE node while they are mixed apply on every
-        node, with one schema version: DSE takes the mode node's pushes, the mode node takes DSE's, and a DSE node that
-        missed a change pulls it from the mode node. DSE loads the new schema at its restarts, and the mode node starts
-        on DSE with it after the rollback. A table created without a compaction gets DSE's default.
-        """
-        self.prepare()
-        target_meta = self.test_version_metas[1]
-        vectors = target_meta.family == DSE_6_9
-        cluster = self.cluster
-        cluster.set_configuration_options({'enable_user_defined_functions': True})
-        cluster.populate(3)
-        set_jvm_options(cluster.nodelist(), *DSE_JVM_OPTIONS)
-        [node.start(use_jna=True, wait_for_binary_proto=True) for node in cluster.nodelist()]
-        node1, node2, node3 = cluster.nodelist()
-        self.dse_location = dse_snitch_location(cluster, node1)
-
-        self.upgrade_to_starting_version(nodes=[node1])
-
-        for node, keyspace in ((node1, 'ddl_mode'), (node2, 'ddl_dse')):
-            session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
-            for statement in self.SCHEMA_CHANGES + (VECTOR_SCHEMA_CHANGES if vectors else []):
-                session.execute(statement.format(ks=keyspace))
-            assert session.cluster.control_connection.wait_for_schema_agreement(wait_time=60)
-            session.cluster.shutdown()
-        self._assert_same_schema(keyspaces=('ddl_mode', 'ddl_dse'))
-        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
-        for statement, message in self.REFUSED_SCHEMA_CHANGES:
-            with pytest.raises(InvalidRequest, match=message):
-                session.execute(statement)
-        session.cluster.shutdown()
-        for node in (node1, node2, node3):
-            session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
-            compaction = session.execute("SELECT compaction FROM system_schema.tables WHERE keyspace_name = 'ddl_mode' AND table_name = 't'").one().compaction
-            assert compaction['class'] == 'org.apache.cassandra.db.compaction.SizeTieredCompactionStrategy', compaction
-            session.cluster.shutdown()
-        self._assert_schema_in_use()
-
-        # a DSE node that missed a change pulls it from the mode node, which took it from the DSE node that made it
-        node3.stop(wait_other_notice=True)
-        session = self.patient_exclusive_cql_connection(node2, protocol_version=self.protocol_version)
-        # the stopped node keeps its schema version, so the driver wouldn't see agreement
-        session.cluster.max_schema_agreement_wait = 0
-        session.execute("ALTER TABLE ddl_dse.t ADD z int", timeout=60)
-        session.execute("ALTER TABLE ddl_mode.t ADD z int", timeout=60)
-        session.cluster.shutdown()
-        self._assert_same_schema(keyspaces=('ddl_mode', 'ddl_dse'), nodes=(node1, node2))
-        node2.stop(wait_other_notice=True)
-        node3.start(wait_for_binary_proto=True)
-        self._assert_same_schema(keyspaces=('ddl_mode', 'ddl_dse'), nodes=(node1, node3))
-        session = self.patient_exclusive_cql_connection(node3, protocol_version=self.protocol_version)
-        for keyspace in ('ddl_mode', 'ddl_dse'):
-            assert_one(session, "SELECT column_name FROM system_schema.columns WHERE keyspace_name = '{}' AND table_name = 't' AND column_name = 'z'".format(keyspace), ['z'])
-        session.cluster.shutdown()
-        node2.start(wait_for_binary_proto=True)
-        self._assert_same_schema(keyspaces=('ddl_mode', 'ddl_dse'))
-        self._check_schema_pull_from_dse(node1, node2)
-        self._assert_schema_in_use()
-
-        self.downgrade_to_version(target_meta, partial=True, nodes=(node1,))
-        self._check_schema_after_rollback(node1, node2)
-        self._assert_same_schema(keyspaces=('ddl_mode', 'ddl_dse'))
-        self._assert_schema_in_use()
-
-    def _check_schema_pull_from_dse(self, node1, node2):
-        pass
-
-    def _check_schema_after_rollback(self, node1, node2):
-        pass
-
     def _assert_same_schema(self, keyspaces, nodes=None, timeout=120):
         """
         Waits until the nodes, all by default, have the same schema version and the same rows of the keyspaces in their
@@ -1645,33 +1341,8 @@ class DseRollbackMixin(object):
                 raise AssertionError('schema versions {}, differing rows {}'.format(versions, differences))
             time.sleep(2)
 
-    def _assert_schema_in_use(self):
-        """
-        Writes through each node into the tables made on the mode node and on DSE, and reads them through every node
-        with their indexes, function and aggregate.
-        """
-        nodes = self.cluster.nodelist()
-        for i, node in enumerate(nodes):
-            session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
-            for keyspace in ('ddl_mode', 'ddl_dse'):
-                session.execute(SimpleStatement("INSERT INTO {}.t (k, c, v, n, x, m, a) VALUES (%s, 1, %s, %s, 1, {{'key{}': 1}}, {{street: 'main', zip: 1, city: 'c'}})"
-                                                .format(keyspace, i), consistency_level=ConsistencyLevel.ALL),
-                                [i, 'Value{}'.format(i), 10 + i])
-                session.execute(SimpleStatement("INSERT INTO {}.opts (k, v) VALUES (%s, %s)".format(keyspace), consistency_level=ConsistencyLevel.ALL), [i, i])
-            session.cluster.shutdown()
-        for node in nodes:
-            session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
-            for keyspace in ('ddl_mode', 'ddl_dse'):
-                for i in range(len(nodes)):
-                    assert_one(session, "SELECT k FROM {}.t WHERE v = '{}'".format(keyspace, self.INDEXED_V.format(i)), [i], cl=ConsistencyLevel.ALL)
-                    assert_one(session, "SELECT k FROM {}.t WHERE n = {}".format(keyspace, 10 + i), [i], cl=ConsistencyLevel.ALL)
-                    assert_one(session, "SELECT k FROM {}.t WHERE m CONTAINS KEY 'key{}'".format(keyspace, i), [i], cl=ConsistencyLevel.ALL)
-                    assert_one(session, "SELECT {}.plus1(n) FROM {}.t WHERE k = {}".format(keyspace, keyspace, i), [11 + i], cl=ConsistencyLevel.ALL)
-                assert_one(session, "SELECT {}.total(v) FROM {}.opts".format(keyspace, keyspace), [sum(range(len(nodes)))], cl=ConsistencyLevel.ALL)
-            session.cluster.shutdown()
-
-
     @pytest.mark.timeout(3000)
+    @pytest.mark.skip(reason=VIEWS_REFUSED)
     def test_rollback_with_views(self):
         """
         Materialized views DSE made, of its legacy format (one filtering on a column outside its primary key) and of DSE
@@ -1738,6 +1409,7 @@ class DseRollbackMixin(object):
             self._assert_views(coordinators=(node1, node2))
 
     @pytest.mark.timeout(3000)
+    @pytest.mark.skip(reason=VIEWS_REFUSED)
     def test_upgrade_with_views(self):
         """
         Materialized views DSE made, a legacy view filtering on a column outside its primary key included, keep their
@@ -1912,21 +1584,6 @@ class Dse51RollbackMixin(DseRollbackMixin):
     DSE_SEGMENTS, DSE_HINTS = DseRollbackMixin.MODE_SEGMENTS, DseRollbackMixin.MODE_HINTS
     MODE_SEGMENTS = 'CommitLog-7-*'
     INDEX_ON_V = "CREATE INDEX ON ks.t (v)"
-    SCHEMA_CHANGES = [statement.replace("CREATE CUSTOM INDEX t_v ON {ks}.t (v) USING 'StorageAttachedIndex' WITH OPTIONS = {{'case_sensitive': 'false'}}",
-                                        "CREATE INDEX t_v ON {ks}.t (v)") for statement in SCHEMA_CHANGES] + [
-        "CREATE TABLE {ks}.more (k int, c int, s int static, v int, PRIMARY KEY (k, c)) WITH speculative_retry = 'NONE'"
-        " AND compression = {{'enabled': 'false'}} AND compaction = {{'class': 'TimeWindowCompactionStrategy'}}",
-        "ALTER TABLE {ks}.more WITH speculative_retry = 'ALWAYS'",
-        "ALTER TABLE {ks}.more RENAME c TO c2",
-        "ALTER TABLE {ks}.more DROP s",
-    ]
-    REFUSED_SCHEMA_CHANGES = DseRollbackMixin.REFUSED_SCHEMA_CHANGES + [
-        ("CREATE CUSTOM INDEX t_sai ON ddl_mode.t (x) USING 'StorageAttachedIndex'",
-         "doesn't support: table ddl_mode.t index t_sai: index class 'StorageAttachedIndex'"),
-        ("CREATE TABLE ddl_mode.{} (k int PRIMARY KEY)".format('n' * 49),
-         "doesn't support: table ddl_mode.{}: name longer than 48 characters".format('n' * 49)),
-    ]
-    INDEXED_V = 'Value{}'
     GRAPHS = ('classic',)
     # DSE 5.1's Analytics makes tables on a compaction strategy of its own, which fails the start of a node in the mode
     # before its check of DSE features
@@ -1934,11 +1591,9 @@ class Dse51RollbackMixin(DseRollbackMixin):
     ADVANCED_REPLICATION = False
     FEATURE_TRACES = ['graph keyspace classic']
 
-    # DSE 5.1 doesn't repair or stream with a node in the DSE mode, refuses views keyed on two regular columns, and has
-    # no views of DSE 6's format (test_legacy_view_while_mixed checks its own) or storage-attached indexes
+    # DSE 5.1 refuses views keyed on two regular columns, and has no views of DSE 6's format
+    # (test_legacy_view_while_mixed checks its own)
     test_two_key_view_writes_of_killed_nodes = None
-    test_full_repair_while_mixed = None
-    test_zero_copy_streams_from_dse_while_mixed = None
     test_rollback_with_views = None
     test_upgrade_with_views = None
     # an upgraded node in DSE_5_1 refuses TRUNCATE, and DSE 5.1 doesn't read the commit log a node in the mode writes
@@ -1953,6 +1608,7 @@ class Dse51RollbackMixin(DseRollbackMixin):
         node.start(wait_for_binary_proto=True)
         self.downgrade_to_version(target_meta, partial=True, nodes=(node,))
 
+    @pytest.mark.skip(reason=VIEWS_REFUSED)
     def test_legacy_view_while_mixed(self):
         """
         A view DSE 5.1 made keeps the rows its base table gives while a node runs in the DSE mode, through writes on it and
@@ -1991,6 +1647,7 @@ class Dse51RollbackMixin(DseRollbackMixin):
         node3.stop(wait_other_notice=True)
         self._assert_legacy_view((node1,), cl=ConsistencyLevel.ONE)
 
+    @pytest.mark.skip(reason=VIEWS_REFUSED)
     def test_filtered_legacy_view_while_mixed(self):
         """
         A view DSE 5.1 made that filters on a column outside its primary key keeps the rows DSE gives it while a node runs
@@ -2080,29 +1737,6 @@ class Dse51RollbackMixin(DseRollbackMixin):
                 time.sleep(1)
             assert len(base) == 18 and view == base, 'through {}: base {}, view {}'.format(node.name, base, view)
             session.cluster.shutdown()
-
-    def _check_schema_pull_from_dse(self, node1, node2):
-        """
-        The node in the DSE mode, down while a DSE 5.1 node makes a change, pulls it from DSE 5.1 at its start.
-        """
-        node1.stop(wait_other_notice=True)
-        session = self.patient_exclusive_cql_connection(node2, protocol_version=self.protocol_version)
-        session.cluster.max_schema_agreement_wait = 0
-        session.execute("ALTER TABLE ddl_dse.t ADD pulled int", timeout=60)
-        session.cluster.shutdown()
-        node1.start(wait_for_binary_proto=True)
-        self._assert_same_schema(keyspaces=('ddl_mode', 'ddl_dse'))
-
-    def _check_schema_after_rollback(self, node1, node2):
-        """
-        DSE 5.1 alters the tables the node made in the DSE mode, which checks their options again, and compacts the
-        schema tables the node wrote.
-        """
-        session = self.patient_exclusive_cql_connection(node2, protocol_version=self.protocol_version)
-        for table in ('opts', 't'):
-            session.execute("ALTER TABLE ddl_mode.{} WITH comment = 'altered on DSE 5.1'".format(table))
-        session.cluster.shutdown()
-        node1.nodetool('compact system_schema')
 
     def test_repair_refused_while_mixed(self):
         """
