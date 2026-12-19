@@ -56,6 +56,7 @@ DSE_ROLLBACK_OPTIONS_TO_PRUNE = [
     'paxos_variant',
     'endpoint_snitch',
     'server_encryption_options',
+    'uuid_sstable_identifiers_enabled',
     'tiered_storage_options',
     'dse_table_features_enabled',
     'sstable',
