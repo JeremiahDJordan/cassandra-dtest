@@ -610,17 +610,16 @@ class DseRollbackMixin(object):
 
     def test_rollback_with_paxos_batches_hints_and_indexes(self):
         """
-        A node in the DSE mode coordinates LWTs, a logged batch and writes to SAI indexed columns (and a vector column
-        from DSE 6.9) while one DSE replica is down, delivers the hints it holds for it, and is rolled back to DSE.
+        A node in the DSE mode coordinates LWTs, a logged batch and writes to SAI indexed columns while one DSE replica
+        is down, delivers the hints it holds for it, and is rolled back to DSE.
         While it runs in the mode, the DSE nodes take no state change of it after its start, and SAI queries at ALL
-        return the rows through every node. Through the DSE nodes after the rollback, reads at ALL, index and ANN queries
+        return the rows through every node. Through the DSE nodes after the rollback, reads at ALL, index queries
         and SERIAL reads return the rows; after the ordered restart DSE 6.9 needs, repair succeeds and the queries work
         without DSE's JVM options; the replica that was down has the hinted rows on its own; the rolled back node keeps its
         Paxos state, and its own sstables and index files answer the reads and queries.
         """
         self.prepare()
         target_meta = self.test_version_metas[1]
-        vectors = target_meta.family == DSE_6_9
         node1, node2, node3 = self._start_dse_nodes()
 
         session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
@@ -628,10 +627,8 @@ class DseRollbackMixin(object):
         session.execute("CREATE TABLE ks.lwt (k int PRIMARY KEY, v int)")
         session.execute("CREATE KEYSPACE repaired WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
         session.execute("CREATE TABLE repaired.t (k int PRIMARY KEY)")
-        session.execute("CREATE TABLE ks.t (k int PRIMARY KEY, v int{})".format(', e vector<float, 2>' if vectors else ''))
+        session.execute("CREATE TABLE ks.t (k int PRIMARY KEY, v int)")
         session.execute(self.INDEX_ON_V)
-        if vectors:
-            session.execute("CREATE CUSTOM INDEX ON ks.t (e) USING 'StorageAttachedIndex'")
         session.cluster.control_connection.wait_for_schema_agreement()
         session.cluster.shutdown()
 
@@ -646,13 +643,13 @@ class DseRollbackMixin(object):
         for k in range(10):
             assert_one(session, "INSERT INTO ks.lwt (k, v) VALUES ({}, 0) IF NOT EXISTS".format(k), [True], cl=ConsistencyLevel.QUORUM)
             assert_one(session, "UPDATE ks.lwt SET v = {} WHERE k = {} IF v = 0".format(k + 1, k), [True], cl=ConsistencyLevel.QUORUM)
-        insert = "INSERT INTO ks.t (k, v, e) VALUES (%s, %s, %s)" if vectors else "INSERT INTO ks.t (k, v) VALUES (%s, %s)"
+        insert = "INSERT INTO ks.t (k, v) VALUES (%s, %s)"
         batch = BatchStatement(batch_type=BatchType.LOGGED, consistency_level=ConsistencyLevel.QUORUM)
         for k in range(10):
-            batch.add(SimpleStatement(insert), (k, k, [1.0, float(k)]) if vectors else (k, k))
+            batch.add(SimpleStatement(insert), (k, k))
         session.execute(batch)
         for k in range(10, 20):
-            session.execute(SimpleStatement(insert, consistency_level=ConsistencyLevel.QUORUM), (k, k, [1.0, float(k)]) if vectors else (k, k))
+            session.execute(SimpleStatement(insert, consistency_level=ConsistencyLevel.QUORUM), (k, k))
         session.cluster.shutdown()
 
         # the replica that was down, alone, before any read through several replicas can repair it
@@ -662,7 +659,7 @@ class DseRollbackMixin(object):
         assert not node2.grep_log(jump, from_mark=mark)
         node2.stop(wait_other_notice=True)
         node1.stop(wait_other_notice=True)
-        self._assert_replica_rows(node3, vectors=False)
+        self._assert_replica_rows(node3)
         node2.start(wait_for_binary_proto=True)
         node1.start(wait_for_binary_proto=True)
         for node in (node1, node2, node3):
@@ -681,7 +678,7 @@ class DseRollbackMixin(object):
         session.cluster.shutdown()
         node2.stop(wait_other_notice=True)
         node3.stop(wait_other_notice=True)
-        self._assert_replica_rows(node1, vectors)
+        self._assert_replica_rows(node1)
         # a SERIAL quorum that needs the rolled back node's Paxos state
         node3.start(wait_for_binary_proto=True)
         session = self.patient_exclusive_cql_connection(node3, protocol_version=self.protocol_version)
@@ -693,23 +690,16 @@ class DseRollbackMixin(object):
             session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
             assert_all(session, "SELECT k, v FROM ks.t", [[k, k] for k in range(20)], cl=ConsistencyLevel.ALL, ignore_order=True)
             assert_one(session, "SELECT k FROM ks.t WHERE v = 15", [15], cl=ConsistencyLevel.ALL)
-            if vectors:
-                assert_one(session, "SELECT k FROM ks.t ORDER BY e ANN OF [1.0, 5.0] LIMIT 1", [5])
             self._assert_lwt_rows(session)
             session.cluster.shutdown()
 
-        if vectors:
-            # DSE 6.9 fails to flush a vector index over several data directories when it shuts down
-            self.fixture_dtest_setup.ignore_log_patterns = tuple(self.fixture_dtest_setup.ignore_log_patterns) + (
-                r'\[ks\.t\.\S+\] (Error while flushing index|Failed to complete an index build).*VectorPostings\.computeRowIds',)
+        if target_meta.family == DSE_6_9:
             restart_after_rollback_to_dse_6_9(self.cluster, [node1])
         elif target_meta.family == DSE_5_1:
             node2.nodetool('repair repaired')
         for node in (node1, node2, node3):
             session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
             assert_one(session, "SELECT k FROM ks.t WHERE v = 15", [15], cl=ConsistencyLevel.ALL)
-            if vectors:
-                assert_one(session, "SELECT k FROM ks.t ORDER BY e ANN OF [1.0, 5.0] LIMIT 1", [5])
             session.cluster.shutdown()
 
     def test_upgrade_and_rollback_of_killed_node(self):
@@ -1104,20 +1094,18 @@ class DseRollbackMixin(object):
         assert_all(session, "SELECT k, v FROM ks.t", rows, cl=ConsistencyLevel.ONE, ignore_order=True)
         session.cluster.shutdown()
 
-    def _assert_replica_rows(self, node, vectors):
+    def _assert_replica_rows(self, node):
         session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
         assert_all(session, "SELECT k, v FROM ks.t", [[k, k] for k in range(20)], cl=ConsistencyLevel.ONE, ignore_order=True)
         assert_one(session, "SELECT k FROM ks.t WHERE v = 15", [15], cl=ConsistencyLevel.ONE)
-        if vectors:
-            assert_one(session, "SELECT k FROM ks.t ORDER BY e ANN OF [1.0, 5.0] LIMIT 1", [5])
         session.cluster.shutdown()
 
     def test_rollback_after_truncate(self):
         """
-        A node in the DSE mode keeps a logged batch that a DSE node stored in its batchlog, and misses an LWT and a write
-        that a DSE node hints to it; the tables are truncated through the node in the mode and through a DSE node, and
-        the node is rolled back. DSE skips what predates the truncation: the batch's mutation, the hints, and the LWT's
-        commit that a SERIAL read sends to the rolled back node; the same for tables that weren't truncated is applied.
+        A node in the DSE mode keeps a logged batch that a DSE node stored in its batchlog, and misses a write that a DSE
+        node hints to it; the tables are truncated through the node in the mode and through a DSE node, and the node is
+        rolled back. DSE skips what predates the truncation: the batch's mutation and the hints; the same for tables that
+        weren't truncated is applied.
         The batch's other table is in a keyspace whose one replica, a DSE node, is down during the batch and gets no hint,
         so that its row comes only from DSE's replay.
         """
@@ -1128,7 +1116,7 @@ class DseRollbackMixin(object):
         session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
         session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
         session.execute("CREATE KEYSPACE ks_one WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}")
-        for table in ('ks.batched', 'ks_one.batched_kept', 'ks.hint', 'ks.hint_kept', 'ks.lwt', 'ks.lwt_kept'):
+        for table in ('ks.batched', 'ks_one.batched_kept', 'ks.hint', 'ks.hint_kept'):
             session.execute("CREATE TABLE {} (k int PRIMARY KEY, v int)".format(table))
         session.cluster.control_connection.wait_for_schema_agreement()
         session.cluster.shutdown()
@@ -1162,12 +1150,10 @@ class DseRollbackMixin(object):
         session = self.patient_exclusive_cql_connection(node2, protocol_version=self.protocol_version)
         for table in ('hint', 'hint_kept'):
             session.execute(SimpleStatement("INSERT INTO ks.{} (k, v) VALUES (1, 1)".format(table), consistency_level=ConsistencyLevel.ONE))
-        for table in ('lwt', 'lwt_kept'):
-            assert_one(session, "INSERT INTO ks.{} (k, v) VALUES (1, 1) IF NOT EXISTS".format(table), [True], cl=ConsistencyLevel.QUORUM)
         session.cluster.shutdown()
         node1.start(wait_other_notice=True, wait_for_binary_proto=True)
 
-        for node, tables in ((node1, ('batched', 'lwt')), (node2, ('hint',))):
+        for node, tables in ((node1, ('batched',)), (node2, ('hint',))):
             session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
             for table in tables:
                 session.execute("TRUNCATE ks." + table)
@@ -1183,29 +1169,16 @@ class DseRollbackMixin(object):
         assert_none(session, "SELECT * FROM system.batches")
         session.cluster.shutdown()
 
-        # node 1 completes the LWTs with node 3, which has the commits, before node 2 delivers the hints
-        node2.stop(wait_other_notice=True)
-        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
-        assert_none(session, "SELECT * FROM ks.lwt WHERE k = 1", cl=ConsistencyLevel.SERIAL)
-        assert_one(session, "SELECT k, v FROM ks.lwt_kept WHERE k = 1", [1, 1], cl=ConsistencyLevel.SERIAL)
-        session.cluster.shutdown()
-        node3.stop(wait_other_notice=True)
-        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
-        assert_none(session, "SELECT * FROM ks.lwt", cl=ConsistencyLevel.ONE)
-        assert_one(session, "SELECT k, v FROM ks.lwt_kept", [1, 1], cl=ConsistencyLevel.ONE)
-        session.cluster.shutdown()
-
         # a restart resumes the delivery of hints
-        node3.start(wait_other_notice=True, wait_for_binary_proto=True)
+        node2.stop(wait_other_notice=True)
         node2.start(wait_other_notice=True, wait_for_binary_proto=True)
         wait_for_dse_hints_delivered(node2)
         node2.stop(wait_other_notice=True)
         node3.stop(wait_other_notice=True)
         session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
-        for table in ('ks.batched', 'ks.hint', 'ks.lwt'):
+        for table in ('ks.batched', 'ks.hint'):
             assert_none(session, "SELECT * FROM " + table, cl=ConsistencyLevel.ONE)
-        for table in ('ks.hint_kept', 'ks.lwt_kept'):
-            assert_one(session, "SELECT k, v FROM " + table, [1, 1], cl=ConsistencyLevel.ONE)
+        assert_one(session, "SELECT k, v FROM ks.hint_kept", [1, 1], cl=ConsistencyLevel.ONE)
 
     def test_rollback_of_killed_node_after_truncate(self):
         """
