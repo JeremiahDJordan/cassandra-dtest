@@ -3735,9 +3735,10 @@ class TestCQL(UpgradeTester):
                     trace = result.get_query_trace(max_wait_sec=120)
                     events = [event.description for event in trace.events]
                     # DSE digests data from another replica with the type that has c, so it mismatches a value written
-                    # before the ALTER when it reads that value's data from another node, as it does without upgraded nodes
-                    remote_data = [event for event in events if event.startswith('Reading data from') and str(trace.coordinator) not in event]
-                    if not is_upgraded and table == 'test' and remote_data:
+                    # before the ALTER when it reads that value's data from another node, as it does without upgraded nodes;
+                    # so does an upgraded node in the DSE modes, which traces only remote reads, in lower case
+                    remote_data = [event for event in events if event.lower().startswith('reading data from') and str(trace.coordinator) not in event]
+                    if (not is_upgraded or self.is_dse_mode_path()) and table == 'test' and remote_data:
                         continue
                     assert not [event for event in events if 'mismatch' in event.lower()], (keyspace, table, events)
 
