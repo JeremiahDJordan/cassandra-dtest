@@ -60,8 +60,6 @@ DSE_ROLLBACK_OPTIONS_TO_PRUNE = [
 ]
 
 
-# why the view tests are skipped
-VIEWS_REFUSED = 'the DSE modes refuse to start a node whose schema holds a materialized view'
 
 SCHEMA_TABLES = ('keyspaces', 'tables', 'columns', 'dropped_columns', 'indexes', 'types', 'functions', 'aggregates')
 
@@ -743,7 +741,6 @@ class DseRollbackMixin(object):
         node1.stop(wait_other_notice=True)
         self._assert_alone_rows(node2, node3, rows)
 
-    @pytest.mark.skip(reason=VIEWS_REFUSED)
     def test_two_key_view_writes_of_killed_nodes(self):
         """
         An update of a base row without one of the two regular base columns in the key of a view of DSE's format, which
@@ -1315,7 +1312,6 @@ class DseRollbackMixin(object):
             time.sleep(2)
 
     @pytest.mark.timeout(3000)
-    @pytest.mark.skip(reason=VIEWS_REFUSED)
     def test_rollback_with_views(self):
         """
         Materialized views DSE made, of its legacy format (one filtering on a column outside its primary key) and of DSE
@@ -1331,6 +1327,7 @@ class DseRollbackMixin(object):
         """
         self.prepare()
         target_meta = self.test_version_metas[1]
+        mode = upgrade_options(target_meta, self.test_version_metas[0])['storage_compatibility_mode']
         cluster = self.cluster
         cluster.populate(4)
         node1, node2, node3, node4 = cluster.nodelist()
@@ -1345,7 +1342,7 @@ class DseRollbackMixin(object):
         self._write_views(round=1)
         self._assert_views(coordinators=(node1, node2))
         session = self.patient_exclusive_cql_connection(node2, protocol_version=self.protocol_version)
-        with pytest.raises(InvalidRequest, match='Refused in'):
+        with pytest.raises(InvalidRequest, match=re.escape('storage_compatibility_mode {} refuses schema change'.format(mode))):
             session.execute("ALTER TABLE ks.t2 ADD n int")
         session.cluster.shutdown()
 
@@ -1382,13 +1379,13 @@ class DseRollbackMixin(object):
             self._assert_views(coordinators=(node1, node2))
 
     @pytest.mark.timeout(3000)
-    @pytest.mark.skip(reason=VIEWS_REFUSED)
     def test_upgrade_with_views(self):
         """
         Materialized views DSE made, a legacy view filtering on a column outside its primary key included, keep their
         rows through the upgrade from DSE to the DSE mode, UPGRADING and NONE, with writes through every node at each
-        step and reads at ALL with no digest mismatch, but one a read repair resolves in NONE in the legacy views'
-        partitions rows moved out of. In NONE, a column added to a base table gets a
+        step, also while half of the nodes have switched to UPGRADING, and after the repair that ends the switch, and
+        reads at ALL with no digest mismatch, but one a read repair resolves, halfway through the switch to UPGRADING
+        and in NONE, in the legacy views' partitions rows moved out of. In NONE, a column added to a base table gets a
         hidden column in the view that selects only the base key, which keeps a row live through it; a column no view
         needs for its rows' liveness is dropped from the views too, and dropping a column of a base table with a
         filtered view and a legacy view is refused.
@@ -1408,13 +1405,19 @@ class DseRollbackMixin(object):
         self._write_views(round=1)
         self._assert_views(coordinators=(node1, node3))
         wait_for_dse_6_hints_files_gone(cluster.nodelist())
-        for round, mode in enumerate(('UPGRADING', 'NONE'), start=2):
-            for node in cluster.nodelist():
-                restart_in_mode([node], mode, dse_mode=True)
-            if mode == 'UPGRADING':
-                repair_after_upgrade(cluster)
-            self._write_views(round=round)
-            self._assert_views(coordinators=(node2, node4), in_none=mode == 'NONE')
+        # the nodes switch to UPGRADING one at a time; halfway, coordinators of both modes write and read
+        for node in cluster.nodelist():
+            restart_in_mode([node], 'UPGRADING', dse_mode=True)
+            if node is node2:
+                self._write_views(round=2)
+                self._assert_views(coordinators=(node1, node3), mixed=True)
+        repair_after_upgrade(cluster)
+        self._write_views(round=3)
+        self._assert_views(coordinators=(node2, node4))
+        for node in cluster.nodelist():
+            restart_in_mode([node], 'NONE', dse_mode=True)
+        self._write_views(round=4)
+        self._assert_views(coordinators=(node2, node4), in_none=True)
 
         session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
         session.execute("ALTER TABLE ks.t2 ADD n int")
@@ -1432,7 +1435,7 @@ class DseRollbackMixin(object):
             session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
             assert_one(session, "SELECT c, k FROM ks.t2_k WHERE c = 5", [5, 1000], cl=ConsistencyLevel.ALL)
             session.cluster.shutdown()
-        self._write_views(round=4)
+        self._write_views(round=5)
         self._assert_views(coordinators=(node1, node4), in_none=True)
 
     def _create_views(self):
@@ -1491,11 +1494,14 @@ class DseRollbackMixin(object):
             time.sleep(1)
         session.cluster.shutdown()
 
-    def _assert_views(self, coordinators, in_none=False):
+    def _assert_views(self, coordinators, in_none=False, mixed=False):
         """
         Reads each partition of the views at ALL through each coordinator: the rows the view definitions give from the
         base tables, with no digest mismatch that a read repair doesn't resolve in the view partitions holding rows of
         keys written below ALL and, *in_none*, in the legacy views' partitions rows moved out of, and none elsewhere.
+        With nodes in a DSE mode and nodes in UPGRADING (*mixed*), only the rows are checked: a node in UPGRADING doesn't
+        read the trace sessions of a node in a DSE mode, and replicas in the DSE mode purge the deletions of hidden
+        cells as DSE does where replicas in UPGRADING keep them, so their digests can differ.
         """
         session = self.patient_exclusive_cql_connection(coordinators[0], protocol_version=self.protocol_version)
         all_cl = ConsistencyLevel.ALL
@@ -1504,7 +1510,7 @@ class DseRollbackMixin(object):
         t3 = list(session.execute(SimpleStatement("SELECT k, c, v, a FROM ks.t3", consistency_level=all_cl)))
         session.cluster.shutdown()
         # the keys of VIEW_WRITES' rounds, and the rows they move away from
-        keys = [10 * round + i for round in range(5) for i in range(len(self.cluster.nodelist()))]
+        keys = [10 * round + i for round in range(6) for i in range(len(self.cluster.nodelist()))]
         # in NONE, each replica of a legacy view gets the deletion of a row moved out of a partition or out of the filter
         # from its own base replica, with that replica's time, which the digest includes: the partition's other rows are
         # read on their own first
@@ -1538,9 +1544,9 @@ class DseRollbackMixin(object):
             session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
             for query, rows in expected:
                 for _ in range(2):
-                    result = session.execute(SimpleStatement(query, consistency_level=all_cl), trace=True)
+                    result = session.execute(SimpleStatement(query, consistency_level=all_cl), trace=not mixed)
                     assert sorted(list(row) for row in result) == sorted(rows), '{} through {}'.format(query, node.name)
-                    mismatch = any('mismatch' in e.description.lower() for e in result.get_query_trace(max_wait_sec=60).events)
+                    mismatch = not mixed and any('mismatch' in e.description.lower() for e in result.get_query_trace(max_wait_sec=60).events)
                     if not mismatch or (query not in moved_from and not holds_key_below_all(query)):
                         break
                 if mismatch:
@@ -1581,7 +1587,6 @@ class Dse51RollbackMixin(DseRollbackMixin):
         node.start(wait_for_binary_proto=True)
         self.downgrade_to_version(target_meta, partial=True, nodes=(node,))
 
-    @pytest.mark.skip(reason=VIEWS_REFUSED)
     def test_legacy_view_while_mixed(self):
         """
         A view DSE 5.1 made keeps the rows its base table gives while a node runs in the DSE mode, through writes on it and
@@ -1620,7 +1625,6 @@ class Dse51RollbackMixin(DseRollbackMixin):
         node3.stop(wait_other_notice=True)
         self._assert_legacy_view((node1,), cl=ConsistencyLevel.ONE)
 
-    @pytest.mark.skip(reason=VIEWS_REFUSED)
     def test_filtered_legacy_view_while_mixed(self):
         """
         A view DSE 5.1 made that filters on a column outside its primary key keeps the rows DSE gives it while a node runs
