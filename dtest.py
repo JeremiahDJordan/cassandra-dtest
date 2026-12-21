@@ -255,7 +255,8 @@ class Tester(object):
     def set_dtest_setup_on_function(self, fixture_dtest_setup):
         self.fixture_dtest_setup = fixture_dtest_setup
         self.dtest_config = fixture_dtest_setup.dtest_config
-        return None
+        yield
+        fixture_dtest_setup.stop_subprocs()
 
     @pytest.fixture(autouse=True)
     def cleanup_connections(self):

@@ -5,7 +5,6 @@ import operator
 import os
 import pprint
 import pytest
-import psutil
 import random
 import shutil
 import signal
@@ -13,7 +12,8 @@ import time
 import uuid
 
 from collections import defaultdict, namedtuple
-from multiprocessing import Process, Queue
+from multiprocessing import Event, Process, Queue
+from multiprocessing.connection import wait
 from queue import Empty, Full
 
 from cassandra import ConsistencyLevel, WriteTimeout, DriverException, OperationTimedOut, Unavailable
@@ -38,7 +38,7 @@ logger = logging.getLogger(__name__)
 CC_FAMILIES = (CC4, CC5, HCD_1, HCD_2)
 
 
-def data_writer(tester, to_verify_queue, verification_done_queue, rewrite_probability=0):
+def data_writer(tester, to_verify_queue, verification_done_queue, rewrite_probability=0, stop_writes=None):
     """
     Process for writing/rewriting data continuously.
 
@@ -70,7 +70,7 @@ def data_writer(tester, to_verify_queue, verification_done_queue, rewrite_probab
 
     timeout_retries = 0
     retried = None  # the write to retry after a timeout or unavailable error
-    while running:
+    while running and (stop_writes is None or not stop_writes.is_set()):
         try:
             if retried:
                 key, val = retried
@@ -116,6 +116,8 @@ def data_writer(tester, to_verify_queue, verification_done_queue, rewrite_probab
             shutdown_gently()
             raise
 
+    if stop_writes is not None:
+        to_verify_queue.put(None)
     shutdown_gently()
 
 
@@ -129,6 +131,8 @@ def data_checker(tester, to_verify_queue, verification_done_queue):
 
     Intended to be run using multiprocessing.
     """
+    # The writer may already have stopped reading optional rewrite candidates when the checker exits.
+    verification_done_queue.cancel_join_thread()
     # 'tester' is a cloned object so we shouldn't be inappropriately sharing anything with another process
     session = tester.patient_cql_connection(tester.node1, keyspace="upgrade", protocol_version=tester.protocol_version)
 
@@ -155,7 +159,10 @@ def data_checker(tester, to_verify_queue, verification_done_queue):
         try:
             # here we could block, but if the writer process terminates early with an empty queue
             # we would end up blocking indefinitely
-            (key, expected_val) = retried or to_verify_queue.get_nowait()
+            row = retried or to_verify_queue.get_nowait()
+            if row is None:
+                break
+            key, expected_val = row
             retried = (key, expected_val)
 
             actual_val = session.execute(prepared, (key,), timeout=30)[0][0]
@@ -201,6 +208,28 @@ def data_checker(tester, to_verify_queue, verification_done_queue):
         assert expected_val == actual_val, "Data did not match expected value!"
 
     shutdown_gently()
+
+
+def finish_rolling_writes(tester, stop_writes, writer, checker, queue):
+    timeout_s = 1200
+    deadline = time.monotonic() + timeout_s
+    tester._check_on_subprocs([writer, checker])
+    stop_writes.set()
+    # The writer's final queue entry follows all its rows. The checker can still be reading after dequeueing the last row.
+    remaining = {worker.sentinel: worker for worker in (writer, checker)}
+    while remaining:
+        finished = wait(remaining, timeout=max(0, deadline - time.monotonic()))
+        if not finished:
+            raise RuntimeError("Timed out draining writes with {} still running".format(
+                ", ".join(worker.name for worker in remaining.values())))
+        for sentinel in finished:
+            worker = remaining.pop(sentinel)
+            worker.join()
+            if worker.exitcode:
+                tester.fixture_dtest_setup.stop_subprocs()
+    tester._wait_until_queue_condition('writes pending verification', queue, operator.le, 0,
+                                       max_wait_s=max(1, deadline - time.monotonic()))
+    tester.fixture_dtest_setup.stop_subprocs()
 
 
 def counter_incrementer(tester, to_verify_queue, verification_done_queue, rewrite_probability=0):
@@ -510,7 +539,8 @@ class TestUpgrade(Tester):
 
         if rolling:
             # start up processes to write and verify data
-            write_proc, verify_proc, verification_queue = self._start_continuous_write_and_verify(wait_for_rowcount=5000)
+            stop_writes = Event()
+            write_proc, verify_proc, verification_queue = self._start_continuous_write_and_verify(stop_writes, wait_for_rowcount=5000)
 
             # upgrade through versions
             for version_meta in self.test_version_metas[1:]:
@@ -534,14 +564,7 @@ class TestUpgrade(Tester):
                 self._set_upgrade_options(self.cluster, version_meta)
             self._leave_compatibility_mode(rolling=True)
 
-            # Stop write processes
-            write_proc.terminate()
-            # wait for the verification queue's to empty (and check all rows) before continuing
-            self._check_on_subprocs([verify_proc])  # make sure the verification processes are running still
-            self._wait_until_queue_condition('writes pending verification', verification_queue, operator.le, 0, max_wait_s=1200)
-            self._check_on_subprocs([verify_proc])  # make sure the verification processes are running still
-
-            self._terminate_subprocs()
+            finish_rolling_writes(self, stop_writes, write_proc, verify_proc, verification_queue)
         # not a rolling upgrade, do everything in parallel:
         else:
             # upgrade through versions
@@ -582,12 +605,6 @@ class TestUpgrade(Tester):
         if self.test_version_metas[0].family in DSE_FAMILIES:
             set_dse_internode_ssl(self.cluster, self.test_version_metas[0])
 
-    def tearDown(self):
-        # just to be super sure we get cleaned up
-        self._terminate_subprocs()
-
-        super(TestUpgrade, self).tearDown()
-
     def _check_on_subprocs(self, subprocs):
         """
         Check on given subprocesses.
@@ -600,17 +617,8 @@ class TestUpgrade(Tester):
             for s in subprocs:
                 message += "{name} (is_alive: {aliveness}, exitCode: {exitCode}), ".format(name=s.name, aliveness=s.is_alive(), exitCode=s.exitcode)
             message += "attempting to terminate remaining subprocesses now."
-            self._terminate_subprocs()
+            self.fixture_dtest_setup.stop_subprocs()
             raise RuntimeError(message)
-
-    def _terminate_subprocs(self):
-        for s in self.fixture_dtest_setup.subprocs:
-            if s.is_alive():
-                try:
-                    psutil.Process(s.pid).kill()  # with fire damnit
-                except Exception:
-                    logger.debug("Error terminating subprocess. There could be a lingering process.")
-                    pass
 
     def upgrade_to_version(self, version_meta, partial=False, nodes=None, internode_ssl=False):
         """
@@ -798,7 +806,7 @@ class TestUpgrade(Tester):
         else:
             raise RuntimeError("Ran out of time waiting for queue size ({}) to be '{}' to {}. Aborting.".format(qsize, opfunc.__name__, required_len))
 
-    def _start_continuous_write_and_verify(self, wait_for_rowcount=0, max_wait_s=600):
+    def _start_continuous_write_and_verify(self, stop_writes, wait_for_rowcount=0, max_wait_s=600):
         """
         Starts a writer process, a verifier process, a queue to track writes,
         and a queue to track successful verifications (which are rewrite candidates).
@@ -812,7 +820,7 @@ class TestUpgrade(Tester):
         # queue of verified writes, which are update candidates
         verification_done_queue = Queue(maxsize=500)
 
-        writer = Process(name="data_writer", target=data_writer, args=(self, to_verify_queue, verification_done_queue, 25))
+        writer = Process(name="data_writer", target=data_writer, args=(self, to_verify_queue, verification_done_queue, 25, stop_writes))
         # daemon subprocesses are killed automagically when the parent process exits
         writer.daemon = True
         self.fixture_dtest_setup.subprocs.append(writer)

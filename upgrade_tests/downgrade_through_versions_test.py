@@ -4,7 +4,6 @@ import operator
 import os
 import pprint
 import pytest
-import psutil
 import random
 import re
 import shutil
@@ -14,7 +13,7 @@ import uuid
 
 from collections import defaultdict
 from contextlib import contextmanager
-from multiprocessing import Process, Queue
+from multiprocessing import Event, Process, Queue
 
 from cassandra import AuthenticationFailed, ConsistencyLevel, InvalidRequest, Unauthorized, WriteFailure, WriteTimeout
 from cassandra.cluster import EXEC_PROFILE_GRAPH_DEFAULT, EXEC_PROFILE_GRAPH_SYSTEM_DEFAULT, Cluster, GraphExecutionProfile, NoHostAvailable
@@ -36,7 +35,7 @@ from .dse_procedure import (DSE_6_9_STALE_VERSION_HINT_ERROR, DSE_JVM_OPTIONS, D
 from .upgrade_manifest import (build_downgrade_pairs,
                                CC4, CC5, DSE_5_1, DSE_6_8, DSE_6_9, DSE_FAMILIES, HCD_1, HCD_2, dse_mode_path,
                                get_cluster_class, upgrade_options)
-from .upgrade_through_versions_test import (data_writer, data_checker,
+from .upgrade_through_versions_test import (data_writer, data_checker, finish_rolling_writes,
                                             counter_incrementer, counter_checker)
 
 logger = logging.getLogger(__name__)
@@ -275,7 +274,8 @@ class TestDowngrade(Tester):
         self._log_current_ver(self.test_version_metas[0])
 
         if rolling:
-            write_proc, verify_proc, verification_queue = self._start_continuous_write_and_verify(wait_for_rowcount=5000)
+            stop_writes = Event()
+            write_proc, verify_proc, verification_queue = self._start_continuous_write_and_verify(stop_writes, wait_for_rowcount=5000)
 
             # downgrade one node at a time
             target_meta = self.test_version_metas[1]
@@ -296,13 +296,7 @@ class TestDowngrade(Tester):
                 restart_after_rollback_to_dse_6_9(self.cluster, self.cluster.nodelist())
                 self._check_on_subprocs(self.fixture_dtest_setup.subprocs)
 
-            # Stop write processes
-            write_proc.terminate()
-            self._check_on_subprocs([verify_proc])
-            self._wait_until_queue_condition('writes pending verification', verification_queue, operator.le, 0, max_wait_s=1200)
-            self._check_on_subprocs([verify_proc])
-
-            self._terminate_subprocs()
+            finish_rolling_writes(self, stop_writes, write_proc, verify_proc, verification_queue)
         else:
             # parallel downgrade
             self._write_values()
@@ -441,10 +435,6 @@ class TestDowngrade(Tester):
         for opt in CC5_CONFIG_OPTIONS_TO_PRUNE:
             node.set_configuration_options({opt: None})
 
-    def tearDown(self):
-        self._terminate_subprocs()
-        super(TestDowngrade, self).tearDown()
-
     def _check_on_subprocs(self, subprocs):
         subproc_statuses = [s.is_alive() for s in subprocs]
         if not all(subproc_statuses):
@@ -452,17 +442,8 @@ class TestDowngrade(Tester):
             for s in subprocs:
                 message += "{name} (is_alive: {aliveness}, exitCode: {exitCode}), ".format(name=s.name, aliveness=s.is_alive(), exitCode=s.exitcode)
             message += "attempting to terminate remaining subprocesses now."
-            self._terminate_subprocs()
+            self.fixture_dtest_setup.stop_subprocs()
             raise RuntimeError(message)
-
-    def _terminate_subprocs(self):
-        for s in self.fixture_dtest_setup.subprocs:
-            if s.is_alive():
-                try:
-                    psutil.Process(s.pid).kill()
-                except Exception:
-                    logger.debug("Error terminating subprocess. There could be a lingering process.")
-                    pass
 
     def _log_current_ver(self, current_version_meta):
         vers = [m.version for m in self.test_version_metas]
@@ -546,11 +527,11 @@ class TestDowngrade(Tester):
         else:
             raise RuntimeError("Ran out of time waiting for queue size ({}) to be '{}' to {}. Aborting.".format(qsize, opfunc.__name__, required_len))
 
-    def _start_continuous_write_and_verify(self, wait_for_rowcount=0, max_wait_s=600):
+    def _start_continuous_write_and_verify(self, stop_writes, wait_for_rowcount=0, max_wait_s=600):
         to_verify_queue = Queue(10000)
         verification_done_queue = Queue(maxsize=500)
 
-        writer = Process(name="data_writer", target=data_writer, args=(self, to_verify_queue, verification_done_queue, 25))
+        writer = Process(name="data_writer", target=data_writer, args=(self, to_verify_queue, verification_done_queue, 25, stop_writes))
         writer.daemon = True
         self.fixture_dtest_setup.subprocs.append(writer)
         writer.start()

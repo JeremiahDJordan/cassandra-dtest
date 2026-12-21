@@ -5,6 +5,7 @@ import shutil
 import time
 import logging
 import re
+import signal
 import tempfile
 import subprocess
 import sys
@@ -489,6 +490,23 @@ class DTestSetup(object):
 
                     os.rmdir(self.test_path)
                     self.cleanup_last_test_dir()
+
+    def stop_subprocs(self):
+        failures = []
+        for worker in self.subprocs:
+            if worker.pid is None:
+                continue
+            running = worker.is_alive()
+            if running:
+                # SIGTERM can leave a writer waiting for its queue feeder.
+                worker.kill()
+            worker.join()
+            killed = signal.SIGTERM if is_win() else signal.SIGKILL
+            if worker.exitcode and not (running and worker.exitcode == -killed):
+                failures.append("{} exited with {}".format(worker.name, worker.exitcode))
+        self.subprocs.clear()
+        if failures:
+            raise RuntimeError(", ".join(failures))
 
     def cleanup_connections(self):
         for con in self.connections:
