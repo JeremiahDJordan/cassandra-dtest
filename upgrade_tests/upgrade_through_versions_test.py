@@ -24,7 +24,7 @@ from tools.misc import generate_ssl_stores, new_node
 from . import upgrade_manifest
 from .dse_procedure import (DSE_JVM_OPTIONS, DSE_START_SCHEMA_READ_ERRORS, dse_snitch_location,
                             dse_to_cc4_ignore_log_patterns, repair_after_upgrade, restart_in_mode, restore_environment,
-                            set_dse_internode_ssl, set_dse_location, set_dse_options, set_jvm_options,
+                            rolling_table_options, set_dse_internode_ssl, set_dse_location, set_dse_options, set_jvm_options,
                             stop_dse_nodes_for_upgrade, use_dse_51_jdk, wait_for_dse_6_hints_files_gone)
 from .upgrade_manifest import (build_upgrade_pairs, jdk_compatible_steps,
                                current_4_0_x, current_4_1_x, current_5_0_x,
@@ -749,7 +749,7 @@ class TestUpgrade(Tester):
         session.execute("CREATE KEYSPACE upgrade WITH replication = {'class':'SimpleStrategy', 'replication_factor':3};")
 
         session.execute('use upgrade')
-        session.execute('CREATE TABLE cf ( k uuid PRIMARY KEY, v uuid )')
+        session.execute('CREATE TABLE cf ( k uuid PRIMARY KEY, v uuid )' + rolling_table_options(self.test_version_metas[0].family))
         session.execute('CREATE INDEX vals ON cf (v)')
 
         session.execute("""

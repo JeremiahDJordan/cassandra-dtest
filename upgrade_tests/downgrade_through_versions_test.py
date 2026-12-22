@@ -26,7 +26,7 @@ from tools.misc import generate_ssl_stores
 from .dse_procedure import (DSE_6_9_STALE_VERSION_HINT_ERROR, DSE_JVM_OPTIONS, DSE_START_SCHEMA_READ_ERRORS,
                             GOSSIPING_PROPERTY_FILE_SNITCH,
                             assert_no_transaction_logs, dse_snitch_location, prepare_files_for_rollback_to_dse, repair_after_upgrade,
-                            restart_after_rollback_to_dse_6_9, restart_in_mode, set_auth_classes, set_dse_internode_ssl,
+                            restart_after_rollback_to_dse_6_9, restart_in_mode, rolling_table_options, set_auth_classes, set_dse_internode_ssl,
                             set_dse_location, set_dse_options, set_jvm_options, stop_dse_nodes_for_upgrade,
                             stop_nodes_for_rollback_to_dse, wait_for_dse_hints_delivered, wait_for_dse_6_hints_files_gone,
                             restore_environment, use_dse_51_jdk, wait_for_hints_delivered, wait_for_hints_files_gone)
@@ -426,7 +426,7 @@ class TestDowngrade(Tester):
         session.execute("CREATE KEYSPACE upgrade WITH replication = {'class':'SimpleStrategy', 'replication_factor':3};")
 
         session.execute('use upgrade')
-        session.execute('CREATE TABLE cf ( k uuid PRIMARY KEY, v uuid )')
+        session.execute('CREATE TABLE cf ( k uuid PRIMARY KEY, v uuid )' + rolling_table_options(self.test_version_metas[1].family))
         session.execute('CREATE INDEX vals ON cf (v)')
 
         session.execute("""

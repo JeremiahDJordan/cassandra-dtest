@@ -407,6 +407,17 @@ def set_dse_internode_ssl(cluster, meta):
     cluster._update_config()
 
 
+def rolling_table_options(family):
+    """
+    The options of the table the rolling tests read at QUORUM while nodes restart, created on `family`: on DSE a read
+    contacts only as many replicas as QUORUM needs.
+    """
+    if family == DSE_5_1:
+        return " WITH dclocal_read_repair_chance = 0 AND speculative_retry = 'NONE'"
+    # DSE 6 ignores dclocal_read_repair_chance
+    return " WITH speculative_retry = 'NONE'" if family in (DSE_6_8, DSE_6_9) else ''
+
+
 def set_dse_options(cluster, family):
     """
     Sets the options the upgrade procedure gives DSE nodes of `family` while the cluster is a DSE cluster: DSE 6's
