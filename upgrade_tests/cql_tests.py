@@ -41,6 +41,11 @@ logger = logging.getLogger(__name__)
 DSE_REFUSES_COMPACT_STORAGE = "DSE 6 refuses COMPACT STORAGE tables"
 
 
+def timestamp_before_cas():
+    # A client timestamp in microseconds can be later than a ballot issued in the same millisecond.
+    return int((time.time() - 1) * 1000000)
+
+
 class TestCQL(UpgradeTester):
 
     @staticmethod
@@ -3508,8 +3513,10 @@ class TestCQL(UpgradeTester):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
             cursor.execute("TRUNCATE tkns")
 
+            timestamp = timestamp_before_cas()
             for i in range(1, 10):
-                query = SimpleStatement("INSERT INTO tkns (tkn, consumed) VALUES ({},FALSE);".format(i), consistency_level=ConsistencyLevel.QUORUM)
+                query = SimpleStatement("INSERT INTO tkns (tkn, consumed) VALUES ({},FALSE) USING TIMESTAMP {};".format(i, timestamp),
+                                        consistency_level=ConsistencyLevel.QUORUM)
                 cursor.execute(query)
                 assert_one(cursor, "UPDATE tkns SET consumed = TRUE WHERE tkn = {} IF consumed = FALSE;".format(i), [True], cl=ConsistencyLevel.QUORUM)
                 assert_one(cursor, "UPDATE tkns SET consumed = TRUE WHERE tkn = {} IF consumed = FALSE;".format(i), [False, True], cl=ConsistencyLevel.QUORUM)
@@ -4608,7 +4615,7 @@ class TestCQL(UpgradeTester):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
             cursor.execute("TRUNCATE lock")
 
-            cursor.execute("INSERT INTO lock(partition, key, owner) VALUES ('a', 'b', null)")
+            cursor.execute("INSERT INTO lock(partition, key, owner) VALUES ('a', 'b', null) USING TIMESTAMP {}".format(timestamp_before_cas()))
             assert_one(cursor, "UPDATE lock SET owner='z' WHERE partition='a' AND key='b' IF owner=null", [True])
 
             assert_one(cursor, "UPDATE lock SET owner='b' WHERE partition='a' AND key='b' IF owner='a'", [False, 'z'])
@@ -5190,7 +5197,7 @@ class TestCQL(UpgradeTester):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
             cursor.execute("TRUNCATE test")
 
-            cursor.execute("INSERT INTO test(k, v, l) VALUES(0, 'foobar', ['foi', 'bar'])")
+            cursor.execute("INSERT INTO test(k, v, l) VALUES(0, 'foobar', ['foi', 'bar']) USING TIMESTAMP {}".format(timestamp_before_cas()))
 
             assert_one(cursor, "UPDATE test SET l[0] = 'foo' WHERE k = 0 IF v = 'barfoo'", [False, 'foobar'])
             assert_one(cursor, "UPDATE test SET l[0] = 'foo' WHERE k = 0 IF v = 'foobar'", [True])
