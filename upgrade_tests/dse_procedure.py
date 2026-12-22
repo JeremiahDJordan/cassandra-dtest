@@ -141,12 +141,19 @@ def stop_dse_nodes_for_upgrade(nodes, dse_mode, **stop_args):
                 shutil.move(segment, moved)
 
 
+def transaction_logs(node):
+    """
+    The transaction logs in the data directories of a node.
+    """
+    return _node_files(node, 'data*/**/*_txn_*.log')
+
+
 def assert_no_transaction_logs(node):
     """
     Checks that a stopped node left no transaction log in its data directories, as the procedure does before the node
     starts on another release or in another mode.
     """
-    txn_logs = _node_files(node, 'data*/**/*_txn_*.log')
+    txn_logs = transaction_logs(node)
     assert not txn_logs, 'transaction logs left on {}: {}'.format(node.name, txn_logs)
 
 
