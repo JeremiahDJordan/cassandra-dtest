@@ -87,7 +87,7 @@ def upgrade_options(starting_meta, meta):
     4.0 and 4.1, CASSANDRA_5 from Apache Cassandra 5.0, HCD_1 from converged core 4.0 and HCD 1, without HCD's
     guardrails options, which 5.0 doesn't take, and DSE_6_8, DSE_6_9 or DSE_5_1 from DSE 6.8, 6.9 or 5.1, with DSE's
     Paxos variant, numeric sstable generations and the sstable format the DSE release reads: bti from DSE 6, big from
-    DSE 5.1. Converged core 6.0 runs in HCD_2 from converged core 5.0.
+    DSE 5.1. Converged core 6.0 runs in HCD_2 from converged core 5.0, and in the same modes from DSE.
     """
     if meta.family != CC5 and not is_converged_core_6_0(meta):
         return {}
@@ -109,7 +109,7 @@ def upgrade_options(starting_meta, meta):
 def dse_mode_path(starting_meta, meta):
     """
     Whether a cluster that started on `starting_meta` runs `meta` in a DSE compatibility mode: the upgrade from DSE 6.8,
-    6.9 or 5.1 to converged core 5.0.
+    6.9 or 5.1 to converged core 5.0 or 6.0.
     """
     return upgrade_options(starting_meta, meta).get('storage_compatibility_mode') in DSE_MODES
 
@@ -324,11 +324,11 @@ MANIFEST = {
     indev_cc5:    [indev_6_0_x],
 
     #indev_dse_5_1: [indev_cc4], # FIXME HCD-149
-    current_dse_5_1: [indev_cc4, indev_cc5],
+    current_dse_5_1: [indev_cc4, indev_cc5, indev_6_0_x],
     #indev_dse_6_8: [indev_cc4, indev_cc5], # FIXME HCD-149
-    current_dse_6_8: [indev_cc4, indev_cc5],
+    current_dse_6_8: [indev_cc4, indev_cc5, indev_6_0_x],
     #indev_dse_6_9: [indev_cc4, indev_cc5], # FIXME HCD-149
-    current_dse_6_9: [indev_cc4, indev_cc5]
+    current_dse_6_9: [indev_cc4, indev_cc5, indev_6_0_x]
     # TODO these below will need to be added to above, where applicable
     #indev_hcd_1_2: [indev_cc4, indev_cc5, current_hcd_1_2, indev_hcd_2_0]
     #current_hcd_1_2: [indev_cc4, indev_hcd_1_2, indev_cc5, current_hcd_1_2, indev_hcd_2_0]
@@ -340,6 +340,7 @@ MANIFEST = {
 # Used for testing that a cluster can be downgraded from a newer version to an older one while preserving data.
 DOWNGRADE_MANIFEST = {
     indev_cc5: [indev_cc4, current_dse_6_8, current_dse_6_9, current_dse_5_1],
+    indev_6_0_x: [current_dse_6_8, current_dse_6_9, current_dse_5_1],
 }
 
 def _have_common_proto(origin_meta, destination_meta):
@@ -444,8 +445,9 @@ def build_upgrade_pairs():
                 logger.debug("skipping class creation, origin version {} and destination version {} do not match target version {}, and --upgrade-target-version-only was set".format(origin_meta.name, destination_meta.name, VERSION_FAMILY))
                 continue
 
-            # converged core 5.0 upgrades to converged core 6.0, not to Apache Cassandra 6.0
-            if origin_meta.family == CC5 and destination_meta.family == CASSANDRA_6_0 and not is_converged_core_6_0(destination_meta):
+            # converged core 5.0 and DSE upgrade to converged core 6.0, not to Apache Cassandra 6.0
+            if (origin_meta.family in (CC5,) + DSE_FAMILIES and destination_meta.family == CASSANDRA_6_0
+                    and not is_converged_core_6_0(destination_meta)):
                 continue
 
             path_name = 'Upgrade_' + origin_meta.name + '_To_' + destination_meta.name
@@ -494,6 +496,10 @@ def build_downgrade_pairs():
 
             if not _have_common_proto(origin_meta, destination_meta):
                 logger.debug("skipping downgrade class creation, no compatible protocol version between {} and {}".format(origin_meta.name, destination_meta.name))
+                continue
+
+            # Apache Cassandra 6.0 doesn't go back to DSE
+            if origin_meta.family == CASSANDRA_6_0 and not is_converged_core_6_0(origin_meta):
                 continue
 
             proto_v = min(origin_meta.max_proto_v, destination_meta.max_proto_v)

@@ -26,12 +26,12 @@ from tools.misc import generate_ssl_stores
 from .dse_procedure import (DSE_6_9_STALE_VERSION_HINT_ERROR, DSE_JVM_OPTIONS, DSE_START_SCHEMA_READ_ERRORS,
                             GOSSIPING_PROPERTY_FILE_SNITCH,
                             assert_no_transaction_logs, dse_snitch_location, prepare_files_for_rollback_to_dse, repair_after_upgrade,
-                            restart_after_rollback_to_dse_6_9, restart_in_mode, rolling_table_options, set_auth_classes, set_dse_internode_ssl,
+                            restart_after_last_rollback, restart_in_mode, rolling_table_options, set_auth_classes, set_dse_internode_ssl,
                             set_dse_location, set_dse_options, set_jvm_options, stop_dse_nodes_for_upgrade,
                             stop_nodes_for_rollback_to_dse, wait_for_dse_hints_delivered, wait_for_dse_6_hints_files_gone,
                             restore_environment, use_dse_51_jdk, wait_for_hints_delivered, wait_for_hints_files_gone)
 from .upgrade_manifest import (build_downgrade_pairs,
-                               CC4, CC5, DSE_5_1, DSE_6_8, DSE_6_9, DSE_FAMILIES, HCD_1, HCD_2, dse_mode_path,
+                               CASSANDRA_6_0, CC4, CC5, DSE_5_1, DSE_6_8, DSE_6_9, DSE_FAMILIES, HCD_1, HCD_2, dse_mode_path,
                                get_cluster_class, upgrade_options)
 from .upgrade_through_versions_test import (data_writer, data_checker, finish_rolling_writes,
                                             counter_incrementer, counter_checker)
@@ -154,6 +154,14 @@ class TestDowngrade(Tester):
     def is_dse_mode_path(self):
         return dse_mode_path(self.test_version_metas[1], self.test_version_metas[0])
 
+    def _restarts_after_last_rollback(self):
+        """
+        Whether the DSE nodes restart after the last rollback: on DSE 6.9, and from converged core 6.0 on DSE 6.8 too.
+        """
+        starting_meta, target_meta = self.test_version_metas
+        return self.is_dse_mode_path() and (target_meta.family == DSE_6_9 or
+                                            target_meta.family == DSE_6_8 and starting_meta.family == CASSANDRA_6_0)
+
     def prepare(self):
         if type(self).__name__ == "TestDowngrade":
             pytest.skip("Skip base class, only generated classes run the tests")
@@ -262,8 +270,8 @@ class TestDowngrade(Tester):
             self.cluster.set_install_dir(version=target_meta.version)
             self.install_nodetool_legacy_parsing()
             self.fixture_dtest_setup.reinitialize_cluster_for_different_version()
-            if self.is_dse_mode_path() and target_meta.family == DSE_6_9:
-                restart_after_rollback_to_dse_6_9(self.cluster, self.cluster.nodelist())
+            if self._restarts_after_last_rollback():
+                restart_after_last_rollback(self.cluster, self.cluster.nodelist())
                 self._check_on_subprocs(self.fixture_dtest_setup.subprocs)
 
             finish_rolling_writes(self, stop_writes, write_proc, verify_proc, verification_queue)
@@ -277,11 +285,11 @@ class TestDowngrade(Tester):
             self.cluster.set_install_dir(version=target_meta.version)
             self.install_nodetool_legacy_parsing()
             self.fixture_dtest_setup.reinitialize_cluster_for_different_version()
-            if self.is_dse_mode_path() and target_meta.family == DSE_6_9:
+            if self._restarts_after_last_rollback():
                 # the data as rolled back, before the repair
                 self._check_values()
                 self._check_counters()
-                restart_after_rollback_to_dse_6_9(self.cluster, self.cluster.nodelist())
+                restart_after_last_rollback(self.cluster, self.cluster.nodelist())
 
             self._check_values()
             self._check_counters()
@@ -389,7 +397,10 @@ class TestDowngrade(Tester):
                 set_auth_classes(self.cluster, node)
             if start:
                 logger.debug('Starting %s on %s' % (node.name, starting_meta.version))
-                node.start(wait_other_notice=400, wait_for_binary_proto=True)
+                # with every other node down, a node killed on DSE 5.1 waits 45 seconds for them on converged core 6.0, and
+                # as long again for those the commit log replay adds to system.peers
+                binary_timeout = 180 if killed and starting_meta.family == CASSANDRA_6_0 else True
+                node.start(wait_other_notice=400, wait_for_binary_proto=binary_timeout)
 
     def _prune_config_for_downgrade(self, node, target_meta):
         """
@@ -674,8 +685,8 @@ class DseRollbackMixin(object):
             self._assert_lwt_rows(session)
             session.cluster.shutdown()
 
-        if target_meta.family == DSE_6_9:
-            restart_after_rollback_to_dse_6_9(self.cluster, [node1])
+        if self._restarts_after_last_rollback():
+            restart_after_last_rollback(self.cluster, [node1])
         elif target_meta.family == DSE_5_1:
             node2.nodetool('repair repaired')
         for node in (node1, node2, node3):
@@ -905,7 +916,8 @@ class DseRollbackMixin(object):
         mode = upgrade_options(self.test_version_metas[1], self.test_version_metas[0])['storage_compatibility_mode']
         node1, node2, node3 = self._start_dse_nodes()
         refusal = 'storage_compatibility_mode {} refuses {{}}: it is not available while the upgrade from DSE is in progress'.format(mode)
-        self.fixture_dtest_setup.ignore_log_patterns = ('it is not available while the upgrade from DSE is in progress',)
+        self.fixture_dtest_setup.ignore_log_patterns = ('it is not available while the upgrade from DSE is in progress',
+                                                        'DSE nodes, or nodes in a DSE storage_compatibility_mode, are in the cluster')
 
         session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
         session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
@@ -937,13 +949,17 @@ class DseRollbackMixin(object):
             node1.bulkload(['-v', '-i', '{},{}'.format(node2.address(), node3.address()), exported])
         node1.watch_log_for('Refusing the stream .*' + re.escape(refusal.format('bulk load')), from_mark=mark, timeout=60)
 
+        # converged core 6.0 refuses a new node by the nodes that answer it, before the refusal of the mode
+        cc6_refusal = None
+        if self.test_version_metas[0].family == CASSANDRA_6_0:
+            cc6_refusal = 'no node joins or is replaced until every node runs this release'
         node4 = self._new_node_in_dse_mode(node1, 'node4', '127.0.0.4')
-        self._assert_start_refused(node4, refusal.format('bootstrapping a new node'))
+        self._assert_start_refused(node4, cc6_refusal or refusal.format('bootstrapping a new node'))
 
         node2.stop(wait_other_notice=True)
         node3.stop(wait_other_notice=True)
         node5 = self._new_node_in_dse_mode(node1, 'node5', '127.0.0.5')
-        self._assert_start_refused(node5, refusal.format('replacing a node'),
+        self._assert_start_refused(node5, cc6_refusal or refusal.format('replacing a node'),
                                    jvm_args=['-Dcassandra.replace_address_first_boot=' + node3.address()])
 
     @pytest.mark.timeout(3000)
@@ -1319,8 +1335,8 @@ class DseRollbackMixin(object):
             self._assert_dse_grants(node)
 
         self.downgrade_to_version(self.test_version_metas[1], partial=True, nodes=(node1,))
-        if self.test_version_metas[1].family == DSE_6_9:
-            restart_after_rollback_to_dse_6_9(cluster, [node1])
+        if self._restarts_after_last_rollback():
+            restart_after_last_rollback(cluster, [node1])
         for node in (node1, node2, node3):
             self._assert_dse_grants(node)
 
@@ -1426,8 +1442,8 @@ class DseRollbackMixin(object):
             node.compact()
         self._write_views(round=4)
         self._assert_views(coordinators=(node3, node4))
-        if target_meta.family == DSE_6_9:
-            restart_after_rollback_to_dse_6_9(cluster, [node2, node4])
+        if self._restarts_after_last_rollback():
+            restart_after_last_rollback(cluster, [node2, node4])
             self._assert_views(coordinators=(node1, node2))
 
     @pytest.mark.timeout(3000)

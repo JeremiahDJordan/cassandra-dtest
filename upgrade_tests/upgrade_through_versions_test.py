@@ -25,7 +25,8 @@ from . import upgrade_manifest
 from .dse_procedure import (DSE_JVM_OPTIONS, DSE_START_SCHEMA_READ_ERRORS, dse_snitch_location,
                             dse_to_cc4_ignore_log_patterns, repair_after_upgrade, restart_in_mode, restore_environment,
                             rolling_table_options, set_dse_internode_ssl, set_dse_location, set_dse_options, set_jvm_options,
-                            stop_dse_nodes_for_upgrade, use_dse_51_jdk, wait_for_dse_6_hints_files_gone)
+                            stop_dse_nodes_for_upgrade, use_dse_51_jdk, wait_for_dse_6_hints_files_gone,
+                            wait_for_one_schema_version)
 from .upgrade_manifest import (build_upgrade_pairs, jdk_compatible_steps,
                                current_4_0_x, current_4_1_x, current_5_0_x,
                                indev_trunk,
@@ -725,6 +726,8 @@ class TestUpgrade(Tester):
                 if rolling:
                     time.sleep(60)
                 restart_in_mode(group, mode, dse_mode)
+                if dse_mode and is_converged_core_6_0(self.test_version_metas[-1]):
+                    wait_for_one_schema_version(self.cluster)
                 if rolling:
                     self._check_on_subprocs(self.fixture_dtest_setup.subprocs)
             if dse_mode and mode == 'UPGRADING':

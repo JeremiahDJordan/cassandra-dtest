@@ -61,6 +61,8 @@ DSE_5_1_UNKNOWN_TABLES = {'system': ('paxos_repair_history', '_paxos_repair_stat
                                      'sstable_activity_v2', 'table_estimates', 'available_ranges_v2',
                                      'transferred_ranges_v2', 'view_builds_in_progress', 'repairs', 'top_partitions'),
                           'system_schema': ('column_masks',)}
+# the tables of system that converged core 6.0 alone has
+CC6_SYSTEM_TABLES = ('local_metadata_log', 'metadata_snapshots', 'consensus_migration_state')
 
 
 def _wait_for_hints_delivered(node, command, none_left, timeout=300, undeliverable={}):
@@ -214,10 +216,9 @@ def wait_for_dse_6_hints_files_gone(nodes):
         wait_for_hints_files_gone(node, '*-v1.hints')
 
 
-def repair_after_upgrade(cluster, timeout=120):
+def wait_for_one_schema_version(cluster, timeout=120):
     """
-    Repairs the cluster once every node runs in UPGRADING and they agree on one schema version, as the switch to
-    UPGRADING ends: a full repair of each node's primary ranges, then of system_distributed's.
+    Waits until every node is up and has the same schema version.
     """
     nodes = cluster.nodelist()
     deadline = time.time() + timeout
@@ -229,16 +230,25 @@ def repair_after_upgrade(cluster, timeout=120):
         if time.time() > deadline:
             raise AssertionError('no single schema version on every node after {} s:\n{}'.format(timeout, out))
         time.sleep(1)
-    for node in nodes:
+
+
+def repair_after_upgrade(cluster):
+    """
+    Repairs the cluster once every node runs in UPGRADING and they agree on one schema version, as the switch to
+    UPGRADING ends: a full repair of each node's primary ranges, then of system_distributed's.
+    """
+    wait_for_one_schema_version(cluster)
+    for node in cluster.nodelist():
         node.nodetool('repair -full -pr')
         node.nodetool('repair -full -pr system_distributed')
 
 
-def restart_after_rollback_to_dse_6_9(cluster, rolled_back):
+def restart_after_last_rollback(cluster, rolled_back):
     """
-    Restarts the nodes one at a time once every node runs DSE 6.9 again, each with client requests off and drained, those
-    that stayed on DSE first and those that went back last, without DSE's JVM options, as the rollback to DSE 6.9 does: until then DSE 6.9 keeps a non-DSE
-    messaging version for a node that went back. Then checks that each node's last handshake with every other node is
+    Restarts the nodes one at a time once every node runs DSE 6 again, each with client requests off and drained, those
+    that stayed on DSE first and those that went back last, without DSE's JVM options, as the last rollback to DSE 6.9
+    does, and from converged core 6.0 the last one to DSE 6.8 too: until then DSE can keep a non-DSE messaging version
+    for a node that went back. Then checks that each node's last handshake with every other node is
     in DSE's version, and repairs as the procedure does then: a full repair of each node's primary ranges, then of
     system_distributed's.
     """
@@ -248,7 +258,7 @@ def restart_after_rollback_to_dse_6_9(cluster, rolled_back):
     for node in [node for node in nodes if node not in rolled_back] + [node for node in nodes if node in rolled_back]:
         node.nodetool('disablebinary')
         time.sleep(CLIENTS_STOPPED_WAIT)
-        # the other DSE 6.9 nodes don't log a drained node as DOWN
+        # the other DSE nodes don't log a drained node as DOWN
         _drain_and_stop(node, {'wait_other_notice': False}, kept_hints=None)
         node.start(wait_other_notice=True, wait_for_binary_proto=True)
     for node in nodes:
@@ -319,21 +329,38 @@ def prepare_files_for_rollback_to_dse(node, family):
     `family` doesn't load, as the rollback in place does: the saved caches, and for DSE 6 the files of the import of its
     node metadata and the Paxos repair state, for DSE 5.1 the commit log segments of the mode, which it doesn't read, and
     the files of the tables of system and system_schema it doesn't have.
+
+    From converged core 6.0, its own tables and its record of the mode the node upgraded from are removed too. The files of
+    peers_v2 stay for DSE 5.1: the node doesn't read them at its next upgrade.
     """
     assert_no_transaction_logs(node)
+    cc6 = node.get_cassandra_version() >= '6.0'
     removed = ['saved_caches/*']
+    removed_directories = []
     if family == DSE_5_1:
         removed.append(os.path.join('commitlogs', 'CommitLog-7-*.log'))
         for keyspace, tables in DSE_5_1_UNKNOWN_TABLES.items():
+            if cc6 and keyspace == 'system':
+                tables = tuple(table for table in tables if table != 'peers_v2') + CC6_SYSTEM_TABLES
             removed.extend(os.path.join(d, '*') for d in glob.glob(os.path.join(node.get_path(), 'data*', keyspace, '*'))
                            if os.path.basename(d).split('-')[0] in tables)
     else:
         removed.extend(os.path.join('metadata', 'nodes', name) for name in ('.imported-by-hcd', '.hcd-import-marker.tmp', 'local.txn'))
+        removed_directories.append(os.path.join('data*', 'system', '_paxos_repair_state'))
+        if cc6:
+            removed_directories.extend(os.path.join('data*', 'system', table + '-*') for table in CC6_SYSTEM_TABLES)
+    if cc6:
+        removed.append(os.path.join('metadata', 'upgrade_source_mode'))
     for f in _node_files(node, *removed):
         os.remove(f)
-    if family != DSE_5_1:
-        for directory in glob.glob(os.path.join(node.get_path(), 'data*', 'system', '_paxos_repair_state')):
+    for pattern in removed_directories:
+        for directory in glob.glob(os.path.join(node.get_path(), pattern)):
             shutil.rmtree(directory)
+    if cc6:
+        # empty, and only there with accord enabled
+        for pattern in ('system_accord/*', 'system_accord'):
+            for directory in glob.glob(os.path.join(node.get_path(), 'data*', pattern)):
+                os.rmdir(directory)
 
 
 def dse_snitch_location(cluster, node):
