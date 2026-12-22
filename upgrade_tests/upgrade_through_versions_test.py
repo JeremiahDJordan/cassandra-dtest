@@ -122,6 +122,24 @@ def data_writer(tester, to_verify_queue, verification_done_queue, rewrite_probab
     shutdown_gently()
 
 
+def log_wrong_read(tester, key, expected_val, result, rows):
+    """
+    Logs the coordinator of a QUORUM read of data_checker that didn't return the expected value, then the row read at ONE
+    on each node and once more at QUORUM. The reads at ONE come first, as the one at QUORUM can repair the replicas.
+    """
+    logger.error("Read of key {} at QUORUM on {} returned {}, expected {}".format(
+        key, result.response_future.coordinator_host, rows, expected_val))
+    nodes = tester.cluster.nodelist()
+    for node, cl in [(node, ConsistencyLevel.ONE) for node in nodes] + [(nodes[0], ConsistencyLevel.QUORUM)]:
+        cl_name = ConsistencyLevel.value_to_name[cl]
+        try:
+            session = tester.exclusive_cql_connection(node, keyspace="upgrade", protocol_version=tester.protocol_version)
+            query = SimpleStatement("SELECT v, writetime(v) FROM cf WHERE k={}".format(key), consistency_level=cl)
+            logger.error("{} at {}: {}".format(node.name, cl_name, list(session.execute(query, timeout=30))))
+        except Exception:
+            logger.error("{} at {}: read failed".format(node.name, cl_name), exc_info=True)
+
+
 def data_checker(tester, to_verify_queue, verification_done_queue):
     """
     Process for checking data continuously.
@@ -166,7 +184,11 @@ def data_checker(tester, to_verify_queue, verification_done_queue):
             key, expected_val = row
             retried = (key, expected_val)
 
-            actual_val = session.execute(prepared, (key,), timeout=30)[0][0]
+            result = session.execute(prepared, (key,), timeout=30)
+            rows = list(result)
+            if not rows or rows[0][0] != expected_val:
+                log_wrong_read(tester, key, expected_val, result, rows)
+            actual_val = rows[0][0]
             retried = None
             timeout_retries = 0
         except Empty:

@@ -60,6 +60,7 @@ class TestRollingWorker(Tester):
         session.execute.side_effect = read_last_row
         monkeypatch.setattr(self, "patient_cql_connection", Mock(return_value=session))
         monkeypatch.setattr(rolling, "data_writer", write_last_row)
+        monkeypatch.setattr(rolling, "log_wrong_read", Mock())
         writer, checker, queue = rolling.TestUpgrade._start_continuous_write_and_verify(self, stop_writes)
         assert reading.wait(10)
         rolling.finish_rolling_writes(self, stop_writes, writer, checker, queue)
