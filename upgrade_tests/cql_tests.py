@@ -3285,6 +3285,7 @@ class TestCQL(UpgradeTester):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
             cursor.execute("TRUNCATE users")
 
+            start = time.monotonic()
             for id in range(0, 5):
                 cursor.execute("INSERT INTO users (id, name) VALUES ({}, 'name{}') USING TTL 10 AND TIMESTAMP 0".format(id, id))
 
@@ -3306,7 +3307,8 @@ class TestCQL(UpgradeTester):
             # test aliasing ttl
             res = cursor.execute('SELECT ttl(name) AS name_ttl FROM users WHERE id = 0')
             assert 'name_ttl' == res[0]._fields[0]
-            assert res[0].name_ttl, (9 in 10)
+            elapsed = math.ceil(time.monotonic() - start)
+            assert max(1, 10 - elapsed) <= res[0].name_ttl <= 10, res[0].name_ttl
 
             # test aliasing a regular function
             res = cursor.execute('SELECT intAsBlob(id) AS id_blob FROM users WHERE id = 0')
@@ -3597,11 +3599,11 @@ class TestCQL(UpgradeTester):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
             assert_invalid(cursor, "INSERT INTO test(k, c) VALUES ('', 0)")
 
-            # Insert a value that don't fit 'int'
-            assert_invalid(cursor, "INSERT INTO test(k, c) VALUES (0, 10000000000)")
+            # Insert a value outside the int range
+            assert_invalid(cursor, "INSERT INTO test(k, c) VALUES ('k', 10000000000)")
 
             # Insert a non-version 1 uuid
-            assert_invalid(cursor, "INSERT INTO test(k, c, v) VALUES (0, 0, 550e8400-e29b-41d4-a716-446655440000)")
+            assert_invalid(cursor, "INSERT INTO test(k, c, v) VALUES ('k', 0, 550e8400-e29b-41d4-a716-446655440000)")
 
     @since('2.1')
     def test_user_types(self):

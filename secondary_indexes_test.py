@@ -565,7 +565,7 @@ class TestSecondaryIndexes(Tester):
 
         stmt = "SELECT * FROM tbl WHERE c0 = 'a' AND c1 = 'b';"
         assert_invalid(session, stmt, "Cannot execute this query as it might involve data filtering and thus may have "
-                                      "unpredictable performance. If you want to execute this query despite the "
+                                      r"unpredictable performance\. If you want to execute this query despite the "
                                       "performance unpredictability, use ALLOW FILTERING")
 
         rows = list(session.execute("SELECT * FROM tbl WHERE c0 = 'a' AND c1 = 'b' ALLOW FILTERING;"))

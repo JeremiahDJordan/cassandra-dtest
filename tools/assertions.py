@@ -55,8 +55,7 @@ def _assert_exception(fun, *args, **kwargs):
             fun(*args)
     except expected as e:
         if matching is not None:
-            regex = re.compile(matching)
-            assert regex.match(repr(e)) is None
+            assert re.search(matching, str(e)) is not None, "Expected {!r} in {!r}".format(matching, str(e))
     except Exception as e:
         raise e
     else:
@@ -89,7 +88,7 @@ def assert_invalid(session, query, matching=None, expected=InvalidRequest):
     Attempt to issue a query and assert that the query is invalid.
     @param session Session to use
     @param query Invalid query to run
-    @param matching Optional error message string contained within expected exception
+    @param matching Optional regular expression to search for in the exception message
     @param expected Exception expected to be raised by the invalid query
 
     Examples:
@@ -103,7 +102,7 @@ def assert_unauthorized(session, query, message):
     Attempt to issue a query, and assert Unauthorized is raised.
     @param session Session to use
     @param query Unauthorized query to run
-    @param message Expected error message
+    @param message Regular expression to search for in the exception message
 
     Examples:
     assert_unauthorized(session, "ALTER USER cassandra NOSUPERUSER",

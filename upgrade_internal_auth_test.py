@@ -199,7 +199,7 @@ class TestAuthUpgrade(Tester):
         michael.execute('SELECT * FROM ks.cf2')
         assert_invalid(michael,
                        'SELECT * FROM ks.cf1',
-                       'User michael has no SELECT permission on <table ks.cf1> or any of its parents',
+                       r'User michael has no SELECT permission on <table ks\.cf1> or any of its parents',
                        Unauthorized)
         michael.cluster.shutdown()
 

@@ -107,6 +107,12 @@ class TestAssertionMethods(TestCase):
         check = [1, 2, 3, 4]
         assert_length_equal(check, 4)
 
+    def test_exception_message(self):
+        session = Mock(**{'execute.side_effect': InvalidRequest("Column ks.t doesn't exist")})
+        assert_invalid(session, "DUMMY QUERY", r"(Table|Column) ks\.t doesn't exist")
+        with pytest.raises(AssertionError):
+            assert_invalid(session, "DUMMY QUERY", matching=r"ks\.other")
+
     def test_almost_equal_expect_pass(self):
         assert_almost_equal(1, 1.1, 1.3, error=.31)
 

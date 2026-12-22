@@ -135,7 +135,14 @@ class TestBatch(Tester):
     def test_logged_batch_rejects_counter_mutations(self):
         """ Test that logged batch rejects counter mutations """
         session = self.prepare()
-        err = "Cannot include a counter statement in a logged batch"
+        logged_error = "Cannot include a counter statement in a logged batch"
+        mixed_error = "Counter and non-counter mutations cannot exist in the same batch"
+
+        assert_invalid(session, """
+            BEGIN BATCH
+            UPDATE clicks SET total = total + 1 WHERE userid = 1 and url = 'http://foo.com'
+            APPLY BATCH
+            """, matching=logged_error)
 
         assert_invalid(session, """
             BEGIN BATCH
@@ -143,7 +150,7 @@ class TestBatch(Tester):
             INSERT INTO users (id, firstname, lastname) VALUES (1, 'Will', 'Turner')
             UPDATE clicks SET total = total + 1 WHERE userid = 1 and url = 'http://foo.com'
             APPLY BATCH
-            """, matching=err)
+            """, matching=mixed_error if self.cluster.version() >= '4' else logged_error)
 
     def test_unlogged_batch_accepts_regular_mutations(self):
         """ Test that unlogged batch accepts regular mutations """

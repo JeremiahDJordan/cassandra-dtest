@@ -266,9 +266,9 @@ class TestMaterializedViews(Tester):
         assert_invalid(session,
                        "ALTER TABLE users WITH gc_grace_seconds = 0",
                        "Cannot alter gc_grace_seconds of the base table of a materialized view "
-                       "to 0, since this value is used to TTL undelivered updates. Setting "
+                       r"to 0, since this value is used to TTL undelivered updates\. Setting "
                        "gc_grace_seconds too low might cause undelivered updates to expire "
-                       "before being replayed.")
+                       r"before being replayed\.")
 
         # But can alter the gc_grace_seconds of the bease table to a value != 0
         session.execute("ALTER TABLE users WITH gc_grace_seconds = 10")
@@ -277,8 +277,8 @@ class TestMaterializedViews(Tester):
         assert_invalid(session,
                        "ALTER MATERIALIZED VIEW users_by_state WITH gc_grace_seconds = 0",
                        "Cannot alter gc_grace_seconds of a materialized view to 0, since "
-                       "this value is used to TTL undelivered updates. Setting gc_grace_seconds "
-                       "too low might cause undelivered updates to expire before being replayed.")
+                       r"this value is used to TTL undelivered updates\. Setting gc_grace_seconds "
+                       r"too low might cause undelivered updates to expire before being replayed\.")
 
         # Now let's drop MV
         session.execute("DROP MATERIALIZED VIEW ks.users_by_state;")
@@ -293,8 +293,8 @@ class TestMaterializedViews(Tester):
                        "PRIMARY KEY (state, username)",
                        "Cannot create materialized view 'users_by_state' for base table 'users' "
                        "with gc_grace_seconds of 0, since this value is used to TTL undelivered "
-                       "updates. Setting gc_grace_seconds too low might cause undelivered updates"
-                       " to expire before being replayed.")
+                       r"updates\. Setting gc_grace_seconds too low might cause undelivered updates"
+                       r" to expire before being replayed\.")
 
     def test_insert(self):
         """Test basic insertions"""
@@ -430,7 +430,8 @@ class TestMaterializedViews(Tester):
 
         # cannot alter a table
         assert_invalid(session, "ALTER TABLE users_by_state ADD first_name varchar",
-                       "Cannot use ALTER TABLE on Materialized View")
+                       "Cannot use ALTER TABLE on a materialized view" if self.cluster.version() >= '4'
+                       else "Cannot use ALTER TABLE on Materialized View")
 
     def test_drop_mv(self):
         """Test that we can drop a view properly"""
@@ -462,7 +463,7 @@ class TestMaterializedViews(Tester):
         assert_invalid(
             session,
             "ALTER TABLE ks.users DROP state;",
-            "Cannot drop column state on base table with materialized views."
+            "Cannot drop column state on base table users with materialized views"
         )
 
     def test_drop_table(self):
@@ -476,7 +477,8 @@ class TestMaterializedViews(Tester):
         assert_invalid(
             session,
             "DROP TABLE ks.users;",
-            "Cannot drop table when materialized views still depend on it"
+            "Cannot drop a table when materialized views still depend" if self.cluster.version() >= '4'
+            else "Cannot drop table when materialized views still depend"
         )
 
         result = list(session.execute(("SELECT * FROM system_schema.views "
@@ -869,7 +871,8 @@ class TestMaterializedViews(Tester):
         session.execute(("CREATE MATERIALIZED VIEW t_by_v AS SELECT * FROM t "
                          "WHERE v IS NOT NULL AND id IS NOT NULL PRIMARY KEY (v, id)"))
         assert_invalid(session, "CREATE INDEX ON t_by_v (v2)",
-                       "Secondary indexes are not supported on materialized views")
+                       "Secondary indexes on materialized views aren't supported" if self.cluster.version() >= '4'
+                       else "Secondary indexes are not supported on materialized views")
 
     def test_ttl(self):
         """

@@ -116,7 +116,7 @@ class TestUserFunctions(Tester):
         # try giving existing function bad input, should error
         assert_invalid(node1_session,
                        "SELECT key, value, x_sin(key), foo_cos(KEYy), foo_tan(key) FROM ks.udf_kv where key = 1",
-                       "Type error: key cannot be passed as argument 0 of function ks.x_sin of type double")
+                       r"Type error: key cannot be passed as argument 0 of function ks\.x_sin of type double")
 
         node2_session.execute("drop function x_sin")
         node3_session.execute("drop function x_cos")

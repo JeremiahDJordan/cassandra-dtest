@@ -1,9 +1,10 @@
 import pytest
 
-from cassandra import AuthenticationFailed, Unauthorized
+from cassandra import AuthenticationFailed
 from cassandra.cluster import NoHostAvailable
 
 from dtest import Tester
+from tools.assertions import assert_unauthorized
 
 since = pytest.mark.since
 
@@ -140,8 +141,8 @@ class TestAuth(Tester):
 
         cathy = self.get_session(node_idx=1, user='cathy', password='12345')
 
-        self.assert_unauthorized("User cathy has no SELECT permission on <table ks.cf> or any of its parents",
-                                cathy, "SELECT * FROM ks.cf")
+        assert_unauthorized(cathy, "SELECT * FROM ks.cf",
+                            r"User cathy has no SELECT permission on <table ks\.cf> or any of its parents")
 
         node2.stop()
 
@@ -154,17 +155,17 @@ class TestAuth(Tester):
         rows = list(cathy.execute("SELECT * FROM ks.cf"))
         assert 0 == len(rows)
 
-        self.assert_unauthorized("User cathy has no MODIFY permission on <table ks.cf> or any of its parents",
-                                cathy, "INSERT INTO ks.cf (id, val) VALUES (0, 0)")
+        assert_unauthorized(cathy, "INSERT INTO ks.cf (id, val) VALUES (0, 0)",
+                            r"User cathy has no MODIFY permission on <table ks\.cf> or any of its parents")
 
-        self.assert_unauthorized("User cathy has no MODIFY permission on <table ks.cf> or any of its parents",
-                                cathy, "UPDATE ks.cf SET val = 1 WHERE id = 1")
+        assert_unauthorized(cathy, "UPDATE ks.cf SET val = 1 WHERE id = 1",
+                            r"User cathy has no MODIFY permission on <table ks\.cf> or any of its parents")
 
-        self.assert_unauthorized("User cathy has no MODIFY permission on <table ks.cf> or any of its parents",
-                                cathy, "DELETE FROM ks.cf WHERE id = 1")
+        assert_unauthorized(cathy, "DELETE FROM ks.cf WHERE id = 1",
+                            r"User cathy has no MODIFY permission on <table ks\.cf> or any of its parents")
 
-        self.assert_unauthorized("User cathy has no MODIFY permission on <table ks.cf> or any of its parents",
-                                cathy, "TRUNCATE ks.cf")
+        assert_unauthorized(cathy, "TRUNCATE ks.cf",
+                            r"User cathy has no MODIFY permission on <table ks\.cf> or any of its parents")
 
         node2.stop()
 
@@ -186,12 +187,6 @@ class TestAuth(Tester):
         rows = list(cathy.execute("TRUNCATE ks.cf"))
         assert len(rows) == 0
 
-
-    def assert_unauthorized(self, message, session, query):
-        with pytest.raises(Unauthorized) as cm:
-            session.execute(query)
-            assert_regexp_matches(repr(cm._excinfo[1]), message)
-            
     def get_session(self, node_idx=0, user=None, password=None):
         """
         Connect with a set of credentials to a given node. Connection is not exclusive to that node.

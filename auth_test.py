@@ -202,7 +202,7 @@ class TestAuth(AbstractTestAuth):
 
         session = self.get_session(user='cassandra', password='cassandra')
         session.execute("CREATE USER 'james@example.com' WITH PASSWORD '12345' NOSUPERUSER")
-        assert_invalid(session, "CREATE USER 'james@example.com' WITH PASSWORD '12345' NOSUPERUSER", 'james@example.com already exists')
+        assert_invalid(session, "CREATE USER 'james@example.com' WITH PASSWORD '12345' NOSUPERUSER", r'james@example\.com already exists')
 
     def test_list_users(self):
         """
@@ -516,8 +516,9 @@ class TestAuth(AbstractTestAuth):
         cassandra.execute("CREATE KEYSPACE ks WITH replication = {'class':'SimpleStrategy', 'replication_factor':1}")
 
         cathy = self.get_session(user='cathy', password='12345')
+        resource = "<all tables in ks>" if self.cluster.version() >= LooseVersion('4.1') else "<keyspace ks>"
         assert_unauthorized(cathy, "CREATE TABLE ks.cf (id int primary key)",
-                            "User cathy has no CREATE permission on <keyspace ks> or any of its parents")
+                            "User cathy has no CREATE permission on " + resource)
 
         cassandra.execute("GRANT CREATE ON KEYSPACE ks TO cathy")
         cathy.execute("CREATE TABLE ks.cf (id int primary key)")
@@ -567,13 +568,13 @@ class TestAuth(AbstractTestAuth):
         cassandra.execute("CREATE TABLE ks.cf (id int primary key)")
 
         cathy = self.get_session(user='cathy', password='12345')
-        assert_unauthorized(cathy, "ALTER TABLE ks.cf ADD val int", "User cathy has no ALTER permission on <table ks.cf> or any of its parents")
+        assert_unauthorized(cathy, "ALTER TABLE ks.cf ADD val int", r"User cathy has no ALTER permission on <table ks\.cf> or any of its parents")
 
         cassandra.execute("GRANT ALTER ON ks.cf TO cathy")
         cathy.execute("ALTER TABLE ks.cf ADD val int")
 
         cassandra.execute("REVOKE ALTER ON ks.cf FROM cathy")
-        assert_unauthorized(cathy, "CREATE INDEX ON ks.cf(val)", "User cathy has no ALTER permission on <table ks.cf> or any of its parents")
+        assert_unauthorized(cathy, "CREATE INDEX ON ks.cf(val)", r"User cathy has no ALTER permission on <table ks\.cf> or any of its parents")
 
         cassandra.execute("GRANT ALTER ON ks.cf TO cathy")
         cathy.execute("CREATE INDEX ON ks.cf(val)")
@@ -581,7 +582,7 @@ class TestAuth(AbstractTestAuth):
         cassandra.execute("REVOKE ALTER ON ks.cf FROM cathy")
 
         cathy.execute("USE ks")
-        assert_unauthorized(cathy, "DROP INDEX cf_val_idx", "User cathy has no ALTER permission on <table ks.cf> or any of its parents")
+        assert_unauthorized(cathy, "DROP INDEX cf_val_idx", r"User cathy has no ALTER permission on <table ks\.cf> or any of its parents")
 
         cassandra.execute("GRANT ALTER ON ks.cf TO cathy")
         cathy.execute("DROP INDEX cf_val_idx")
@@ -618,14 +619,14 @@ class TestAuth(AbstractTestAuth):
         create_mv = "CREATE MATERIALIZED VIEW ks.mv1 AS SELECT * FROM ks.cf WHERE id IS NOT NULL " \
                     "AND value IS NOT NULL PRIMARY KEY (value, id)"
         cathy = self.get_session(user='cathy', password='12345')
-        assert_unauthorized(cathy, create_mv, "User cathy has no ALTER permission on <table ks.cf> or any of its parents")
+        assert_unauthorized(cathy, create_mv, r"User cathy has no ALTER permission on <table ks\.cf> or any of its parents")
 
         # Grant ALTER permission and CREATE MV
         cassandra.execute("GRANT ALTER ON ks.cf TO cathy")
         cathy.execute(create_mv)
 
         # Try MODIFY base without WRITE permission on base
-        assert_unauthorized(cathy, "INSERT INTO ks.cf(id, value) VALUES(1, '1')", "User cathy has no MODIFY permission on <table ks.cf> or any of its parents")
+        assert_unauthorized(cathy, "INSERT INTO ks.cf(id, value) VALUES(1, '1')", r"User cathy has no MODIFY permission on <table ks\.cf> or any of its parents")
 
         if self.cluster.version() >= LooseVersion('4.0'):
             # From 4.0 onward, only base MODIFY permission is required to update base with MV
@@ -634,8 +635,8 @@ class TestAuth(AbstractTestAuth):
             cathy.execute("INSERT INTO ks.cf(id, value) VALUES(1, '1')")
 
             # TRY SELECT MV without SELECT permission on base table
-            assert_unauthorized(cathy, "SELECT * FROM ks.cf", "User cathy has no SELECT permission on <table ks.cf> or any of its parents")
-            assert_unauthorized(cathy, "SELECT * FROM ks.mv1", "User cathy has no SELECT permission on <table ks.cf> or any of its parents")
+            assert_unauthorized(cathy, "SELECT * FROM ks.cf", r"User cathy has no SELECT permission on <table ks\.cf> or any of its parents")
+            assert_unauthorized(cathy, "SELECT * FROM ks.mv1", r"User cathy has no SELECT permission on <table ks\.cf> or any of its parents")
 
             # Grant SELECT permission
             cassandra.execute("GRANT SELECT ON ks.cf TO cathy")
@@ -645,9 +646,9 @@ class TestAuth(AbstractTestAuth):
             # Before 4.0, MODIFY on MV is required to insert to base
             # Grant WRITE permission on Base
             cassandra.execute("GRANT MODIFY ON ks.cf TO cathy")
-            assert_unauthorized(cathy, "INSERT INTO ks.cf(id, value) VALUES(1, '1')", "User cathy has no SELECT permission on <table ks.cf> or any of its parents")
+            assert_unauthorized(cathy, "INSERT INTO ks.cf(id, value) VALUES(1, '1')", r"User cathy has no SELECT permission on <table ks\.cf> or any of its parents")
             cassandra.execute("GRANT SELECT ON ks.cf TO cathy")
-            assert_unauthorized(cathy, "INSERT INTO ks.cf(id, value) VALUES(1, '1')", "User cathy has no MODIFY permission on <table ks.mv1> or any of its parents")
+            assert_unauthorized(cathy, "INSERT INTO ks.cf(id, value) VALUES(1, '1')", r"User cathy has no MODIFY permission on <table ks\.mv1> or any of its parents")
 
             # Grant WRITE permission on MV
             cassandra.execute("GRANT MODIFY ON ks.mv1 TO cathy")
@@ -658,7 +659,7 @@ class TestAuth(AbstractTestAuth):
         # Revoke ALTER permission and try DROP MV
         cassandra.execute("REVOKE ALTER ON ks.cf FROM cathy")
         cathy.execute("USE ks")
-        assert_unauthorized(cathy, "DROP MATERIALIZED VIEW mv1", "User cathy has no ALTER permission on <table ks.cf> or any of its parents")
+        assert_unauthorized(cathy, "DROP MATERIALIZED VIEW mv1", r"User cathy has no ALTER permission on <table ks\.cf> or any of its parents")
 
         # GRANT ALTER permission and DROP MV
         cassandra.execute("GRANT ALTER ON ks.cf TO cathy")
@@ -704,7 +705,7 @@ class TestAuth(AbstractTestAuth):
         cassandra.execute("CREATE TABLE ks.cf (id int primary key)")
 
         cathy = self.get_session(user='cathy', password='12345')
-        assert_unauthorized(cathy, "DROP TABLE ks.cf", "User cathy has no DROP permission on <table ks.cf> or any of its parents")
+        assert_unauthorized(cathy, "DROP TABLE ks.cf", r"User cathy has no DROP permission on <table ks\.cf> or any of its parents")
 
         cassandra.execute("GRANT DROP ON ks.cf TO cathy")
         cathy.execute("DROP TABLE ks.cf")
@@ -729,19 +730,19 @@ class TestAuth(AbstractTestAuth):
         cassandra.execute("CREATE TABLE ks.cf (id int primary key, val int)")
 
         cathy = self.get_session(user='cathy', password='12345')
-        assert_unauthorized(cathy, "SELECT * FROM ks.cf", "User cathy has no SELECT permission on <table ks.cf> or any of its parents")
+        assert_unauthorized(cathy, "SELECT * FROM ks.cf", r"User cathy has no SELECT permission on <table ks\.cf> or any of its parents")
 
         cassandra.execute("GRANT SELECT ON ks.cf TO cathy")
         rows = list(cathy.execute("SELECT * FROM ks.cf"))
         assert 0 == len(rows)
 
-        assert_unauthorized(cathy, "INSERT INTO ks.cf (id, val) VALUES (0, 0)", "User cathy has no MODIFY permission on <table ks.cf> or any of its parents")
+        assert_unauthorized(cathy, "INSERT INTO ks.cf (id, val) VALUES (0, 0)", r"User cathy has no MODIFY permission on <table ks\.cf> or any of its parents")
 
-        assert_unauthorized(cathy, "UPDATE ks.cf SET val = 1 WHERE id = 1", "User cathy has no MODIFY permission on <table ks.cf> or any of its parents")
+        assert_unauthorized(cathy, "UPDATE ks.cf SET val = 1 WHERE id = 1", r"User cathy has no MODIFY permission on <table ks\.cf> or any of its parents")
 
-        assert_unauthorized(cathy, "DELETE FROM ks.cf WHERE id = 1", "User cathy has no MODIFY permission on <table ks.cf> or any of its parents")
+        assert_unauthorized(cathy, "DELETE FROM ks.cf WHERE id = 1", r"User cathy has no MODIFY permission on <table ks\.cf> or any of its parents")
 
-        assert_unauthorized(cathy, "TRUNCATE ks.cf", "User cathy has no MODIFY permission on <table ks.cf> or any of its parents")
+        assert_unauthorized(cathy, "TRUNCATE ks.cf", r"User cathy has no MODIFY permission on <table ks\.cf> or any of its parents")
 
         cassandra.execute("GRANT MODIFY ON ks.cf TO cathy")
         cathy.execute("INSERT INTO ks.cf (id, val) VALUES (0, 0)")
@@ -782,8 +783,8 @@ class TestAuth(AbstractTestAuth):
         cathy = self.get_session(user='cathy', password='12345')
         bob = self.get_session(user='bob', password='12345')
 
-        assert_invalid(cathy, "GRANT SELECT ON cf TO bob", "No keyspace has been specified. USE a keyspace, or explicitly specify keyspace.tablename")
-        assert_unauthorized(bob, "SELECT * FROM ks.cf", "User bob has no SELECT permission on <table ks.cf> or any of its parents")
+        assert_invalid(cathy, "GRANT SELECT ON cf TO bob", r"No keyspace has been specified\. USE a keyspace, or explicitly specify keyspace\.tablename")
+        assert_unauthorized(bob, "SELECT * FROM ks.cf", r"User bob has no SELECT permission on <table ks\.cf> or any of its parents")
 
         cathy.execute("USE ks")
         cathy.execute("GRANT SELECT ON cf TO bob")
@@ -879,9 +880,9 @@ class TestAuth(AbstractTestAuth):
         cassandra.execute("DROP USER cathy")
         cassandra.execute("CREATE USER cathy WITH PASSWORD '12345'")
 
-        assert_unauthorized(cathy, "INSERT INTO ks.cf (id, val) VALUES (0, 0)", "User cathy has no MODIFY permission on <table ks.cf> or any of its parents")
+        assert_unauthorized(cathy, "INSERT INTO ks.cf (id, val) VALUES (0, 0)", r"User cathy has no MODIFY permission on <table ks\.cf> or any of its parents")
 
-        assert_unauthorized(cathy, "SELECT * FROM ks.cf", "User cathy has no SELECT permission on <table ks.cf> or any of its parents")
+        assert_unauthorized(cathy, "SELECT * FROM ks.cf", r"User cathy has no SELECT permission on <table ks\.cf> or any of its parents")
 
         # grant all the permissions back
         cassandra.execute("GRANT ALL ON ks.cf TO cathy")
@@ -894,9 +895,9 @@ class TestAuth(AbstractTestAuth):
         cassandra.execute("CREATE KEYSPACE ks WITH replication = {'class':'SimpleStrategy', 'replication_factor':1}")
         cassandra.execute("CREATE TABLE ks.cf (id int primary key, val int)")
 
-        assert_unauthorized(cathy, "INSERT INTO ks.cf (id, val) VALUES (0, 0)", "User cathy has no MODIFY permission on <table ks.cf> or any of its parents")
+        assert_unauthorized(cathy, "INSERT INTO ks.cf (id, val) VALUES (0, 0)", r"User cathy has no MODIFY permission on <table ks\.cf> or any of its parents")
 
-        assert_unauthorized(cathy, "SELECT * FROM ks.cf", "User cathy has no SELECT permission on <table ks.cf> or any of its parents")
+        assert_unauthorized(cathy, "SELECT * FROM ks.cf", r"User cathy has no SELECT permission on <table ks\.cf> or any of its parents")
 
     def test_permissions_caching(self):
         """
@@ -923,7 +924,7 @@ class TestAuth(AbstractTestAuth):
         cathy2 = self.get_session(user='cathy', password='12345')
         cathys = [cathy, cathy2]
 
-        assert_unauthorized(cathy, "SELECT * FROM ks.cf", "User cathy has no SELECT permission on <table ks.cf> or any of its parents")
+        assert_unauthorized(cathy, "SELECT * FROM ks.cf", r"User cathy has no SELECT permission on <table ks\.cf> or any of its parents")
 
         def check_caching(attempt=0):
             attempt += 1
@@ -1074,9 +1075,13 @@ class TestAuth(AbstractTestAuth):
         cassandra.execute("CREATE KEYSPACE ks WITH replication = {'class':'SimpleStrategy', 'replication_factor':1}")
 
         cathy = self.get_session(user='cathy', password='12345')
-        assert_unauthorized(cathy, "CREATE TYPE ks.address (street text, city text)", "User cathy has no CREATE permission on <keyspace ks> or any of its parents")
-        assert_unauthorized(cathy, "ALTER TYPE ks.address ADD zip_code int", "User cathy has no ALTER permission on <keyspace ks> or any of its parents")
-        assert_unauthorized(cathy, "DROP TYPE ks.address", "User cathy has no DROP permission on <keyspace ks> or any of its parents")
+        resource = "<all tables in ks>" if self.cluster.version() >= LooseVersion('4.1') else "<keyspace ks>"
+        assert_unauthorized(cathy, "CREATE TYPE ks.address (street text, city text)",
+                            "User cathy has no CREATE permission on " + resource)
+        assert_unauthorized(cathy, "ALTER TYPE ks.address ADD zip_code int",
+                            "User cathy has no ALTER permission on " + resource)
+        assert_unauthorized(cathy, "DROP TYPE ks.address",
+                            "User cathy has no DROP permission on " + resource)
 
         cassandra.execute("GRANT CREATE ON KEYSPACE ks TO cathy")
         cathy.execute("CREATE TYPE ks.address (street text, city text)")
@@ -1120,7 +1125,7 @@ class TestAuth(AbstractTestAuth):
 
         philip = self.get_session(user='philip', password='strongpass')
         cathy = self.get_session(user='cathy', password='12345')
-        assert_unauthorized(cathy, "SELECT * FROM ks.cf", "User cathy has no SELECT permission on <table ks.cf> or any of its parents")
+        assert_unauthorized(cathy, "SELECT * FROM ks.cf", r"User cathy has no SELECT permission on <table ks\.cf> or any of its parents")
         philip.execute("SELECT * FROM ks.cf")
 
     @since('3.10')
@@ -1696,14 +1701,14 @@ class TestAuthRoles(AbstractTestAuth):
         self.superuser.execute("REVOKE role1 FROM mike")
         assert_unauthorized(as_mike,
                             "INSERT INTO ks.cf (id, val) VALUES (0, 0)",
-                            "mike has no MODIFY permission on <table ks.cf> or any of its parents")
+                            r"mike has no MODIFY permission on <table ks\.cf> or any of its parents")
 
         self.superuser.execute("GRANT role1 TO mike")
         self.superuser.execute("REVOKE ALL ON ks.cf FROM role1")
 
         assert_unauthorized(as_mike,
                             "INSERT INTO ks.cf (id, val) VALUES (0, 0)",
-                            "mike has no MODIFY permission on <table ks.cf> or any of its parents")
+                            r"mike has no MODIFY permission on <table ks\.cf> or any of its parents")
 
     def test_filter_granted_permissions_by_resource_type(self):
         """
@@ -2295,7 +2300,7 @@ class TestAuthRoles(AbstractTestAuth):
         self.superuser.execute("GRANT EXECUTE ON FUNCTION ks.func_one(int) TO mike")
         as_mike.execute(select_one)
         assert_unauthorized(as_mike, select_two,
-                            r"User mike has no EXECUTE permission on <function ks.func_two\(int\)> or any of its parents")
+                            r"User mike has no EXECUTE permission on <function ks\.func_two\(int\)> or any of its parents")
         # granting EXECUTE on all of the parent keyspace's should enable mike to use both functions
         self.superuser.execute("GRANT EXECUTE ON ALL FUNCTIONS IN KEYSPACE ks TO mike")
         as_mike.execute(select_one)
@@ -2304,7 +2309,7 @@ class TestAuthRoles(AbstractTestAuth):
         self.superuser.execute("REVOKE EXECUTE ON ALL FUNCTIONS IN KEYSPACE ks FROM mike")
         as_mike.execute(select_one)
         assert_unauthorized(as_mike, select_two,
-                            r"User mike has no EXECUTE permission on <function ks.func_two\(int\)> or any of its parents")
+                            r"User mike has no EXECUTE permission on <function ks\.func_two\(int\)> or any of its parents")
         # now check that EXECUTE on ALL FUNCTIONS works in the same way
         self.superuser.execute("GRANT EXECUTE ON ALL FUNCTIONS TO mike")
         as_mike.execute(select_one)
@@ -2312,7 +2317,7 @@ class TestAuthRoles(AbstractTestAuth):
         self.superuser.execute("REVOKE EXECUTE ON ALL FUNCTIONS FROM mike")
         as_mike.execute(select_one)
         assert_unauthorized(as_mike, select_two,
-                            r"User mike has no EXECUTE permission on <function ks.func_two\(int\)> or any of its parents")
+                            r"User mike has no EXECUTE permission on <function ks\.func_two\(int\)> or any of its parents")
         # finally, check that revoking function level permissions doesn't affect root/keyspace level perms
         self.superuser.execute("GRANT EXECUTE ON ALL FUNCTIONS IN KEYSPACE ks TO mike")
         self.superuser.execute("REVOKE EXECUTE ON FUNCTION ks.func_one(int) FROM mike")
@@ -2352,7 +2357,7 @@ class TestAuthRoles(AbstractTestAuth):
         else:
             cql = "CREATE OR REPLACE FUNCTION ks.plus_one( input int ) CALLED ON NULL INPUT RETURNS int LANGUAGE java as 'return 1 + input;'"
         assert_unauthorized(as_mike, cql,
-                            r"User mike has no ALTER permission on <function ks.plus_one\(int\)> or any of its parents")
+                            r"User mike has no ALTER permission on <function ks\.plus_one\(int\)> or any of its parents")
         self.superuser.execute("GRANT ALTER ON FUNCTION ks.plus_one(int) TO mike")
         as_mike.execute(cql)
 
@@ -2361,33 +2366,33 @@ class TestAuthRoles(AbstractTestAuth):
         self.superuser.execute("CREATE ROLE role1")
         cql = "GRANT EXECUTE ON FUNCTION ks.plus_one(int) TO role1"
         assert_unauthorized(as_mike, cql,
-                            r"User mike has no AUTHORIZE permission on <function ks.plus_one\(int\)> or any of its parents")
+                            r"User mike has no AUTHORIZE permission on <function ks\.plus_one\(int\)> or any of its parents")
         self.superuser.execute("GRANT AUTHORIZE ON FUNCTION ks.plus_one(int) TO mike")
         as_mike.execute(cql)
         # now revoke AUTHORIZE from mike
         self.superuser.execute("REVOKE AUTHORIZE ON FUNCTION ks.plus_one(int) FROM mike")
         cql = "REVOKE EXECUTE ON FUNCTION ks.plus_one(int) FROM role1"
         assert_unauthorized(as_mike, cql,
-                            r"User mike has no AUTHORIZE permission on <function ks.plus_one\(int\)> or any of its parents")
+                            r"User mike has no AUTHORIZE permission on <function ks\.plus_one\(int\)> or any of its parents")
         self.superuser.execute("GRANT AUTHORIZE ON FUNCTION ks.plus_one(int) TO mike")
         as_mike.execute(cql)
 
         # can't drop a function without DROP
         cql = "DROP FUNCTION ks.plus_one(int)"
         assert_unauthorized(as_mike, cql,
-                            r"User mike has no DROP permission on <function ks.plus_one\(int\)> or any of its parents")
+                            r"User mike has no DROP permission on <function ks\.plus_one\(int\)> or any of its parents")
         self.superuser.execute("GRANT DROP ON FUNCTION ks.plus_one(int) TO mike")
         as_mike.execute(cql)
 
-        # DROP IF EXISTS on a non-existent function should return silently, DROP on a non-existent function
-        # behaves like DROP TABLE and returns an "Unconfigured XXX" error
         cql = "DROP FUNCTION IF EXISTS ks.no_such_function(int,int)"
         as_mike.execute(cql)
 
         cql = "DROP FUNCTION ks.no_such_function(int,int)"
-        assert_invalid(as_mike, cql,
-                       r"Unconfigured function ks.no_such_function\(int,int\)",
-                       InvalidRequest)
+        if self.cluster.version() >= LooseVersion('4.0'):
+            message = r"Function 'ks\.no_such_function\(int, int\)' doesn't exist"
+        else:
+            message = r"Unconfigured function ks\.no_such_function\(int,int\)"
+        assert_invalid(as_mike, cql, message, InvalidRequest)
 
         # can't create a new function without CREATE on the parent keyspace's collection of functions
         if self.cluster.version() < LooseVersion('4.0'):
@@ -2585,7 +2590,7 @@ class TestAuthRoles(AbstractTestAuth):
         as_mike = self.get_session(user='mike', password='12345')
         assert_unauthorized(as_mike,
                             cql,
-                            r"User mike has no EXECUTE permission on <function ks.plus_one\(int\)> or any of its parents")
+                            r"User mike has no EXECUTE permission on <function ks\.plus_one\(int\)> or any of its parents")
 
         self.superuser.execute("GRANT EXECUTE ON FUNCTION ks.plus_one(int) TO mike")
         return as_mike.execute(cql)
@@ -2610,7 +2615,7 @@ class TestAuthRoles(AbstractTestAuth):
         select = "SELECT k, v, ks.plus_one(v) FROM ks.t1 WHERE k = 1"
         assert_unauthorized(as_mike,
                             select,
-                            r"User mike has no EXECUTE permission on <function ks.plus_one\(int\)> or any of its parents")
+                            r"User mike has no EXECUTE permission on <function ks\.plus_one\(int\)> or any of its parents")
 
         self.superuser.execute("GRANT function_user TO mike")
         assert_one(as_mike, select, [1, 1, 2])
@@ -2712,11 +2717,11 @@ class TestAuthRoles(AbstractTestAuth):
         # check permissions to create the aggregate
         assert_unauthorized(as_mike,
                             create_aggregate_cql,
-                            r"User mike has no EXECUTE permission on <function ks.state_function\(int, int\)> or any of its parents")
+                            r"User mike has no EXECUTE permission on <function ks\.state_function\(int, int\)> or any of its parents")
         self.superuser.execute("GRANT EXECUTE ON FUNCTION ks.state_function(int, int) TO mike")
         assert_unauthorized(as_mike,
                             create_aggregate_cql,
-                            r"User mike has no EXECUTE permission on <function ks.final_function\(int\)> or any of its parents")
+                            r"User mike has no EXECUTE permission on <function ks\.final_function\(int\)> or any of its parents")
         self.superuser.execute("GRANT EXECUTE ON FUNCTION ks.final_function(int) TO mike")
         as_mike.execute(create_aggregate_cql)
 
@@ -2727,11 +2732,11 @@ class TestAuthRoles(AbstractTestAuth):
         execute_aggregate_cql = "SELECT ks.simple_aggregate(v) FROM ks.t1"
         assert_unauthorized(as_mike,
                             execute_aggregate_cql,
-                            r"User mike has no EXECUTE permission on <function ks.state_function\(int, int\)> or any of its parents")
+                            r"User mike has no EXECUTE permission on <function ks\.state_function\(int, int\)> or any of its parents")
         self.superuser.execute("GRANT EXECUTE ON FUNCTION ks.state_function(int, int) TO mike")
         assert_unauthorized(as_mike,
                             execute_aggregate_cql,
-                            r"User mike has no EXECUTE permission on <function ks.final_function\(int\)> or any of its parents")
+                            r"User mike has no EXECUTE permission on <function ks\.final_function\(int\)> or any of its parents")
         self.superuser.execute("GRANT EXECUTE ON FUNCTION ks.final_function(int) TO mike")
 
         # mike *does* have execute permission on the aggregate function, as its creator

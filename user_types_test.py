@@ -5,13 +5,12 @@ import logging
 
 from flaky import flaky
 
-from cassandra import ConsistencyLevel, Unauthorized, InvalidRequest
+from cassandra import ConsistencyLevel, InvalidRequest
 from cassandra.query import SimpleStatement
 
 from dtest import Tester, create_ks
-from tools.assertions import assert_invalid
+from tools.assertions import assert_invalid, assert_unauthorized
 from tools.flaky import retry
-from plugins.assert_tools import assert_regexp_matches
 
 since = pytest.mark.since
 logger = logging.getLogger(__name__)
@@ -30,11 +29,6 @@ def listify(item):
 
 
 class TestUserTypes(Tester):
-    def assertUnauthorized(self, session, query, message):
-        with pytest.raises(Unauthorized) as cm:
-            session.execute(query)
-            assert_regexp_matches(repr(cm._excinfo[1]), message)
-
     def assertNoTypes(self, session):
         for keyspace in list(session.cluster.metadata.keyspaces.values()):
             assert 0 == len(keyspace.user_types)
@@ -81,7 +75,11 @@ class TestUserTypes(Tester):
         stmt = """
               DROP TYPE simple_type;
            """
-        assert_invalid(session, stmt, 'Cannot drop user type user_type_dropping.simple_type as it is still used by table user_type_dropping.simple_table')
+        if self.cluster.version() >= '4':
+            message = r"'user_type_dropping\.simple_type' as it is still used by tables simple_table\b"
+        else:
+            message = r"user_type_dropping\.simple_type as it is still used by table user_type_dropping\.simple_table\b"
+        assert_invalid(session, stmt, message)
 
         # now that we've confirmed that a user type cannot be dropped while in use
         # let's remove the offending table
@@ -134,7 +132,11 @@ class TestUserTypes(Tester):
         stmt = """
               DROP TYPE simple_type;
            """
-        assert_invalid(session, stmt, 'Cannot drop user type nested_user_type_dropping.simple_type as it is still used by user type another_type')
+        if self.cluster.version() >= '4':
+            message = r"'nested_user_type_dropping\.simple_type' as it is still used by user types another_type\b"
+        else:
+            message = r"nested_user_type_dropping\.simple_type as it is still used by user type another_type\b"
+        assert_invalid(session, stmt, message)
 
         # drop the type that's impeding the drop, and then try again
         stmt = """
@@ -553,9 +555,11 @@ class TestUserTypes(Tester):
         user2_session = self.patient_cql_connection(node1, user='ks2_user', password='cassandra')
 
         # first make sure the users can't create types in each other's ks
-        self.assertUnauthorized(user1_session, "CREATE TYPE ks2.simple_type (user_number int, user_text text );", 'User ks1_user has no CREATE permission on <keyspace ks2> or any of its parents')
-
-        self.assertUnauthorized(user2_session, "CREATE TYPE ks1.simple_type (user_number int, user_text text );", 'User ks2_user has no CREATE permission on <keyspace ks1> or any of its parents')
+        resource = "<all tables in {}>" if cluster.version() >= '4.1' else "<keyspace {}>"
+        assert_unauthorized(user1_session, "CREATE TYPE ks2.simple_type (user_number int, user_text text );",
+                            "User ks1_user has no CREATE permission on " + resource.format('ks2'))
+        assert_unauthorized(user2_session, "CREATE TYPE ks1.simple_type (user_number int, user_text text );",
+                            "User ks2_user has no CREATE permission on " + resource.format('ks1'))
 
         # now, actually create the types in the correct keyspaces
         user1_session.execute("CREATE TYPE ks1.simple_type (user_number int, user_text text );")
@@ -564,14 +568,16 @@ class TestUserTypes(Tester):
         # each user now has a type belonging to their granted keyspace
         # let's make sure they can't drop each other's types (for which they have no permissions)
 
-        self.assertUnauthorized(user1_session, "DROP TYPE ks2.simple_type;", 'User ks1_user has no DROP permission on <keyspace ks2> or any of its parents')
-
-        self.assertUnauthorized(user2_session, "DROP TYPE ks1.simple_type;", 'User ks2_user has no DROP permission on <keyspace ks1> or any of its parents')
+        assert_unauthorized(user1_session, "DROP TYPE ks2.simple_type;",
+                            "User ks1_user has no DROP permission on " + resource.format('ks2'))
+        assert_unauthorized(user2_session, "DROP TYPE ks1.simple_type;",
+                            "User ks2_user has no DROP permission on " + resource.format('ks1'))
 
         # let's make sure they can't rename each other's types (for which they have no permissions)
-        self.assertUnauthorized(user1_session, "ALTER TYPE ks2.simple_type RENAME user_number TO user_num;", 'User ks1_user has no ALTER permission on <keyspace ks2> or any of its parents')
-
-        self.assertUnauthorized(user2_session, "ALTER TYPE ks1.simple_type RENAME user_number TO user_num;", 'User ks2_user has no ALTER permission on <keyspace ks1> or any of its parents')
+        assert_unauthorized(user1_session, "ALTER TYPE ks2.simple_type RENAME user_number TO user_num;",
+                            "User ks1_user has no ALTER permission on " + resource.format('ks2'))
+        assert_unauthorized(user2_session, "ALTER TYPE ks1.simple_type RENAME user_number TO user_num;",
+                            "User ks2_user has no ALTER permission on " + resource.format('ks1'))
 
         # rename the types using the correct user w/permissions to do so
         user1_session.execute("ALTER TYPE ks1.simple_type RENAME user_number TO user_num;")
