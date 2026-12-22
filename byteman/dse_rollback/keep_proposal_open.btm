@@ -1,0 +1,11 @@
+# Copyright IBM Corp.
+#
+# Leaves the proposals of the LWTs this node coordinates accepted and never commits them.
+#
+RULE no paxos commit
+CLASS org.apache.cassandra.service.StorageProxy
+METHOD commitPaxos
+AT ENTRY
+IF TRUE
+DO return
+ENDRULE

@@ -1845,6 +1845,86 @@ class Dse51RollbackMixin(DseRollbackMixin):
         assert node3.address() not in status, status
 
 
+class Cc6RollbackMixin(object):
+    """
+    Can be mixed into TestDowngrade, before the mixin of the DSE release, for a rollback from converged core 6.0 to DSE.
+    """
+
+    def test_rollback_with_open_proposal(self):
+        """
+        A node in the DSE mode proposes an LWT that it and one DSE node accept while the other DSE node is down, and that
+        is never committed. After the node is rolled back, a SERIAL read whose quorum has the proposal from that node only
+        finishes it and returns its row.
+        """
+        self.prepare()
+        node1, node2, node3 = self._start_dse_nodes()
+        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
+        session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
+        session.execute("CREATE TABLE ks.lwt (k int PRIMARY KEY, v int)")
+        session.cluster.control_connection.wait_for_schema_agreement()
+        session.cluster.shutdown()
+
+        self.upgrade_to_starting_version(nodes=[node1])
+        node1.stop(wait_other_notice=True)
+        node1.byteman_port = '4100'
+        node1.update_startup_byteman_script(mk_bman_path('dse_rollback/keep_proposal_open.btm'))
+        node1.start(wait_other_notice=True, wait_for_binary_proto=True)
+        node3.stop(wait_other_notice=True)
+        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
+        session.execute(SimpleStatement("INSERT INTO ks.lwt (k, v) VALUES (1, 1) IF NOT EXISTS", consistency_level=ConsistencyLevel.QUORUM))
+        assert_none(session, "SELECT * FROM ks.lwt", cl=ConsistencyLevel.QUORUM)
+        session.cluster.shutdown()
+
+        node1.byteman_port = '0'
+        node1.byteman_startup_script = None
+        self.downgrade_to_version(self.test_version_metas[1], partial=True, nodes=(node1,))
+        node3.start(wait_other_notice=True, wait_for_binary_proto=True)
+        node2.stop(wait_other_notice=True)
+        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
+        assert_one(session, "SELECT k, v FROM ks.lwt WHERE k = 1", [1, 1], cl=ConsistencyLevel.SERIAL)
+        session.cluster.shutdown()
+
+    def test_upgrade_again_after_rollback(self):
+        """
+        A node goes back to DSE, which writes and changes the schema, and is upgraded again: it has the rows and the table
+        DSE made in between, on its own.
+        """
+        self.prepare()
+        node1, node2, node3 = self._start_dse_nodes()
+        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
+        session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
+        session.execute("CREATE TABLE ks.t (k int PRIMARY KEY, v int)")
+        session.cluster.control_connection.wait_for_schema_agreement()
+        self._write_tables(session, ('t',), range(0, 10))
+        session.cluster.shutdown()
+
+        self.upgrade_to_starting_version(nodes=[node1])
+        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
+        self._write_tables(session, ('t',), range(10, 20))
+        session.cluster.shutdown()
+        self.downgrade_to_version(self.test_version_metas[1], partial=True, nodes=(node1,))
+        if self._restarts_after_last_rollback():
+            restart_after_last_rollback(self.cluster, [node1])
+        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
+        session.execute("CREATE TABLE ks.made_on_dse (k int PRIMARY KEY, v int)")
+        session.cluster.control_connection.wait_for_schema_agreement()
+        self._write_tables(session, ('t', 'made_on_dse'), range(20, 30))
+        session.cluster.shutdown()
+
+        self.upgrade_to_starting_version(nodes=[node1])
+        node2.stop(wait_other_notice=True)
+        node3.stop(wait_other_notice=True)
+        session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
+        assert_all(session, "SELECT k, v FROM ks.t", [[k, k] for k in range(30)], cl=ConsistencyLevel.ONE, ignore_order=True)
+        assert_all(session, "SELECT k, v FROM ks.made_on_dse", [[k, k] for k in range(20, 30)], cl=ConsistencyLevel.ONE, ignore_order=True)
+        session.cluster.shutdown()
+
+    # DSE 5.1 stops and starts slower than DSE 6, and its first start on converged core 6.0 waits up to 90 seconds
+    @pytest.mark.timeout(1800)
+    def test_upgrade_and_rollback_of_killed_node(self):
+        super().test_upgrade_and_rollback_of_killed_node()
+
+
 def create_downgrade_class(clsname, version_metas, protocol_version, extra_config=None):
     if extra_config is None:
         extra_config = (('partitioner', 'org.apache.cassandra.dht.Murmur3Partitioner'),)
@@ -1855,6 +1935,8 @@ def create_downgrade_class(clsname, version_metas, protocol_version, extra_confi
         parent_classes = (TestDowngrade, Dse51RollbackMixin)
     else:
         parent_classes = (TestDowngrade, DseRollbackMixin)
+    if dse_mode_path(version_metas[1], version_metas[0]) and version_metas[0].family == CASSANDRA_6_0:
+        parent_classes = (TestDowngrade, Cc6RollbackMixin) + parent_classes[1:]
 
     print("Creating downgrade test class {} ".format(clsname))
     print("  for C* versions:\n{} ".format(pprint.pformat(version_metas)))
