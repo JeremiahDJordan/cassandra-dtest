@@ -21,6 +21,7 @@ from cassandra.query import SimpleStatement
 
 from dtest import Tester, needs_cms_initialize
 from tools.misc import generate_ssl_stores, new_node
+from . import upgrade_manifest
 from .dse_procedure import (DSE_JVM_OPTIONS, DSE_START_SCHEMA_READ_ERRORS, dse_snitch_location,
                             dse_to_cc4_ignore_log_patterns, repair_after_upgrade, restart_in_mode, restore_environment,
                             set_dse_internode_ssl, set_dse_location, set_dse_options, set_jvm_options,
@@ -1135,6 +1136,10 @@ for upgrade in MULTI_UPGRADES:
 
         if len(metas) > 1:
             if not RUN_STATIC_UPGRADE_MATRIX:
+                if (upgrade_manifest.CONFIG.getoption("--upgrade-target-version-only")
+                        and not any(meta.matches_current_env_version_family for meta in metas)):
+                    continue
+
                 # replace matching meta with current version
                 for idx, meta in enumerate(metas):
                     if meta.matches_current_env_version_family:
