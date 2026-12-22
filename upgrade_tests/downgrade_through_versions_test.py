@@ -737,15 +737,18 @@ class DseRollbackMixin(object):
 
     def test_writes_while_a_dse_node_restarts(self):
         """
-        A DSE node restarts next to two nodes in the DSE mode that serve writes at ONE: none of them fails, and the DSE
-        node has every write on its own once their hints are delivered, those made while its status was hibernate too.
+        A DSE node restarts next to two nodes in the DSE mode that serve writes at ONE and reads at QUORUM: none of them
+        fails, and the DSE node has every write on its own once their hints are delivered, those made while its status
+        was hibernate too.
         """
         self.prepare()
         node1, node2, node3 = self._start_dse_nodes()
         session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
         session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
         session.execute("CREATE TABLE ks.t (k int PRIMARY KEY, v int)")
+        session.execute("CREATE TABLE ks.known (k int PRIMARY KEY, v int)")
         session.cluster.control_connection.wait_for_schema_agreement()
+        session.execute(SimpleStatement("INSERT INTO ks.known (k, v) VALUES (1, 1)", consistency_level=ConsistencyLevel.ALL))
         session.cluster.shutdown()
         # node2 stays on DSE: on 127.0.0.1 DSE doesn't wait for gossip to settle, and hardly hibernates
         upgraded = [node1, node3]
@@ -760,9 +763,13 @@ class DseRollbackMixin(object):
         def write(k):
             sessions[k % 2].execute(insert, (k, k))
             written.append(k)
+            assert_one(sessions[k % 2], "SELECT k, v FROM ks.known WHERE k = 1", [1, 1], cl=ConsistencyLevel.QUORUM)
             time.sleep(0.01)
 
         normal = 'Node /{}:7000 state jump to NORMAL'.format(node2.address())
+        if self.test_version_metas[0].family == CASSANDRA_6_0:
+            # converged core 6.0 doesn't log the status of a DSE node, but marks it up once it no longer hibernates
+            normal = 'InetAddress /{}:7000 is now UP'.format(node2.address())
         writer = Runner(write)
         writer.start()
         try:
@@ -791,6 +798,8 @@ class DseRollbackMixin(object):
             session.cluster.shutdown()
         logger.info('{} writes, {} of them in 5 s while node2 was hibernating'.format(len(written), while_hibernating))
 
+        for node, system_mark, _ in marks:
+            node.watch_log_for('Finished hinted handoff of file', from_mark=system_mark, timeout=120)
         # the last hint is on disk after the write timeout (15 s), its check (2.5 s) and the flush of the hints (10 s)
         time.sleep(35)
         for node in upgraded:
