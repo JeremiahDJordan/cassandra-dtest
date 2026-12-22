@@ -5765,8 +5765,6 @@ class TestCQL(UpgradeTester):
         Test that creates and populate a simple materialized view.
         @jira_ticket CASSANDRA-13382
         """
-        if self.is_dse_mode_path():
-            pytest.skip('the DSE modes refuse to start a node whose schema holds a materialized view')
         # DSE has views on and no option for them; an upgraded node checks it only when a view is created
         cursor = self.prepare(extra_config_options=None if self.UPGRADE_PATH.starting_meta.family in DSE_FAMILIES
                               else {'enable_materialized_views': 'true'})
@@ -5798,6 +5796,14 @@ class TestCQL(UpgradeTester):
         recreated = self._is_dse_6_to_cc4()
         if recreated:
             cursor.execute("DROP MATERIALIZED VIEW foo.view1")
+
+        if self.is_dse_mode_path():
+            # a node in a DSE mode doesn't start while a view isn't built on it
+            for node in self.cluster.nodelist():
+                session = self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version)
+                retry_till_success(assert_one, session, "SELECT view_name FROM system.built_views WHERE keyspace_name = 'foo'", ['view1'],
+                                   bypassed_exception=AssertionError)
+                session.cluster.shutdown()
 
         views_option = {'enable_materialized_views': 'true'} if recreated else None
         for is_upgraded, cursor in self.do_upgrade(cursor, extra_config_options=views_option):
