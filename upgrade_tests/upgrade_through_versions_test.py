@@ -31,7 +31,7 @@ from .upgrade_manifest import (build_upgrade_pairs, jdk_compatible_steps,
                                indev_trunk,
                                CASSANDRA_5_0,
                                CC4, CC5, DSE_FAMILIES, HCD_1, HCD_2, dse_mode_path,
-                               get_cluster_class, upgrade_options,
+                               get_cluster_class, is_converged_core_6_0, upgrade_options,
                                RUN_STATIC_UPGRADE_MATRIX, CURRENT_JAVA_VERSION)
 
 logger = logging.getLogger(__name__)
@@ -697,10 +697,11 @@ class TestUpgrade(Tester):
             logger.debug('Starting %s on new version (%s)' % (node.name, version_meta.version))
             # Setup log4j / logback again (necessary moving from 2.0 -> 2.1):
             node.set_log_level("INFO")
-            node.start(wait_other_notice=400, wait_for_binary_proto=True,
-                       jvm_args = ['-Dcassandra.disable_max_protocol_auto_override=true',  # prevent protocol capping in mixed version clusters
-                                   '-Dcassandra.shadow_round_timeout_millis=100'])  # gossip to construct initial ClusterMetadata will fail on the
-                                                                                    # first node as everything is down
+            jvm_args = ['-Dcassandra.disable_max_protocol_auto_override=true']  # prevent protocol capping in mixed version clusters
+            if not (partial and is_converged_core_6_0(version_meta)):
+                # gossip to construct initial ClusterMetadata will fail on the first node as everything is down
+                jvm_args.append('-Dcassandra.shadow_round_timeout_millis=100')
+            node.start(wait_other_notice=400, wait_for_binary_proto=True, jvm_args=jvm_args)
             node.nodetool('upgradesstables -a')
 
     def _set_upgrade_options(self, node_or_cluster, version_meta):
@@ -708,9 +709,9 @@ class TestUpgrade(Tester):
 
     def _leave_compatibility_mode(self, rolling):
         """
-        Once every node runs converged core 5.0 in the storage_compatibility_mode of the upgrade path, restarts the nodes
-        in UPGRADING and then in NONE, as that path ends, a node at a time if `rolling`. From DSE, the hints files DSE 6
-        wrote are delivered first, and the cluster is repaired once every node runs UPGRADING. Returns whether it did.
+        Once every node runs converged core 5.0 or 6.0 in the storage_compatibility_mode of the upgrade path, restarts the
+        nodes in UPGRADING and then in NONE, as that path ends, a node at a time if `rolling`. From DSE, the hints files
+        DSE 6 wrote are delivered first, and the cluster is repaired once every node runs UPGRADING. Returns whether it did.
         """
         if 'storage_compatibility_mode' not in upgrade_options(self.test_version_metas[0], self.test_version_metas[-1]):
             return False

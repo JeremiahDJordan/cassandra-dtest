@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 UpgradePath = namedtuple('UpgradePath', ('name', 'starting_version', 'upgrade_version', 'starting_meta', 'upgrade_meta'))
 
 VERSION_FAMILY = None
+# whether the tree under test is converged core 6.0, whose family is that of Apache Cassandra 6.0
+CC6_UNDER_TEST = False
 CONFIG = None
 
 # TODO add a new item whenever Cassandra is branched and update TRUNK to the version present in trunk
@@ -40,6 +42,7 @@ CC4 = '4.0.11-cc4' # update if CC4 rebases off a newer C* version
 CC4_RE = re.compile(r'^4\.0\.\d+\.\d+$')
 CC5 = '5.0.2-cc5' # update if CC5 rebases off a newer C* version
 CC5_RE = re.compile(r'^5\.0\.\d+\.\d+$')
+CC6_RE = re.compile(r'^6\.0\.\d+\.\d+$')
 # TODO – these don't work yet – how will HCD*_RE detection distinguish from CC*_RE
 HCD_1 = '4.0.11-hcd1' # update if CC4 rebases off a newer C* version
 HCD_1_RE = re.compile(r'^4\.0\.\d+\.\d+$')
@@ -69,16 +72,24 @@ def get_cluster_class(family):
         return Cluster
 
 
+def is_converged_core_6_0(meta):
+    """
+    Whether the nodes on `meta` run converged core 6.0: those of the tree under test, which takes the place of the 6.0 of
+    the manifests, but for the static matrix. Any other 6.0 is Apache Cassandra 6.0.
+    """
+    return meta.family == CASSANDRA_6_0 and CC6_UNDER_TEST and not RUN_STATIC_UPGRADE_MATRIX
+
+
 def upgrade_options(starting_meta, meta):
     """
-    The configuration options of a node on `meta` in a cluster that started on `starting_meta`. Converged core 5.0 runs
-    in the storage_compatibility_mode of the upgrade path until every node runs it: CASSANDRA_4 from Apache Cassandra
+    The configuration options of a node on `meta` in a cluster that started on `starting_meta`. Converged core 5.0 and 6.0
+    run in the storage_compatibility_mode of the upgrade path until every node runs it: CASSANDRA_4 from Apache Cassandra
     4.0 and 4.1, CASSANDRA_5 from Apache Cassandra 5.0, HCD_1 from converged core 4.0 and HCD 1, without HCD's
     guardrails options, which 5.0 doesn't take, and DSE_6_8, DSE_6_9 or DSE_5_1 from DSE 6.8, 6.9 or 5.1, with DSE's
     Paxos variant, numeric sstable generations and the sstable format the DSE release reads: bti from DSE 6, big from
-    DSE 5.1.
+    DSE 5.1. Converged core 6.0 runs in HCD_2 from converged core 5.0.
     """
-    if meta.family != CC5:
+    if meta.family != CC5 and not is_converged_core_6_0(meta):
         return {}
     if starting_meta.family in (CASSANDRA_4_0, CASSANDRA_4_1):
         return {'storage_compatibility_mode': 'CASSANDRA_4'}
@@ -86,6 +97,8 @@ def upgrade_options(starting_meta, meta):
         return {'storage_compatibility_mode': 'CASSANDRA_5'}
     if starting_meta.family in (CC4, HCD_1):
         return {'storage_compatibility_mode': 'HCD_1', 'guardrails': None}
+    if starting_meta.family == CC5 and meta.family != CC5:
+        return {'storage_compatibility_mode': 'HCD_2'}
     dse = {DSE_6_8: ('DSE_6_8', 'bti'), DSE_6_9: ('DSE_6_9', 'bti'), DSE_5_1: ('DSE_5_1', 'big')}.get(starting_meta.family)
     if dse:
         return {'storage_compatibility_mode': dse[0], 'paxos_variant': 'v1', 'uuid_sstable_identifiers_enabled': False,
@@ -192,8 +205,9 @@ def set_version_family():
         # when this occurs, it's time to update this manifest a bit!
         raise RuntimeError("Testing upgrades from/to version %s is not supported. Please use a custom manifest (see upgrade_manifest.py)" % current_version.vstring)
 
-    global VERSION_FAMILY
+    global VERSION_FAMILY, CC6_UNDER_TEST
     VERSION_FAMILY = version_family
+    CC6_UNDER_TEST = bool(CC6_RE.match(current_version.vstring))
     logger.info("Setting version family to %s\n" % VERSION_FAMILY)
 
 
@@ -307,6 +321,7 @@ MANIFEST = {
 
     indev_cc4:    [indev_cc5],
     current_hcd_1: [indev_cc5],
+    indev_cc5:    [indev_6_0_x],
 
     #indev_dse_5_1: [indev_cc4], # FIXME HCD-149
     current_dse_5_1: [indev_cc4, indev_cc5],
@@ -427,6 +442,10 @@ def build_upgrade_pairs():
             # the assumption is that a change in 3.0 could break upgrades to trunk, so include those tests as well
             if filter_for_current_family and not origin_meta.matches_current_env_version_family_and_is_indev and not destination_meta.matches_current_env_version_family:
                 logger.debug("skipping class creation, origin version {} and destination version {} do not match target version {}, and --upgrade-target-version-only was set".format(origin_meta.name, destination_meta.name, VERSION_FAMILY))
+                continue
+
+            # converged core 5.0 upgrades to converged core 6.0, not to Apache Cassandra 6.0
+            if origin_meta.family == CC5 and destination_meta.family == CASSANDRA_6_0 and not is_converged_core_6_0(destination_meta):
                 continue
 
             path_name = 'Upgrade_' + origin_meta.name + '_To_' + destination_meta.name

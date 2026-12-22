@@ -12,6 +12,7 @@ from thrift_test import composite, get_thrift_client, i32
 from tools.assertions import (assert_all, assert_length_equal, assert_none,
                               assert_one)
 from tools.misc import new_node
+from upgrade_tests.dse_procedure import restart_in_mode
 from upgrade_tests.upgrade_manifest import (indev_2_2_x, indev_3_0_x, indev_4_0_x, indev_5_0_x, indev_cc5,
                                              upgrade_options, CC5_RE)
 
@@ -75,13 +76,19 @@ class TestStorageEngineUpgrade(Tester):
         self._set_upgrade_options(node1)
         node1.start(wait_for_binary_proto=True)
         if needs_cms_initialize(cluster):
+            if node1.is_converged_core():
+                # the node leaves the mode of the release it upgrades from first
+                for mode in ('UPGRADING', 'NONE'):
+                    restart_in_mode([node1], mode, dse_mode=False)
             node1.nodetool("cms initialize")
         if self.fixture_dtest_setup.bootstrap:
             cluster.set_install_dir(install_dir=self.fixture_dtest_setup.default_install_dir)
             self.install_nodetool_legacy_parsing()
             # Add a new node, bootstrap=True ensures that it is not a seed
             node2 = new_node(cluster, bootstrap=True, data_center=node1.data_center)
-            self._set_upgrade_options(node2)
+            # converged core 6.0 left that mode before the initialization
+            if node2.get_cassandra_version() < MAJOR_VERSION_6:
+                self._set_upgrade_options(node2)
             node2.start(wait_for_binary_proto=True, jvm_args=self.fixture_dtest_setup.jvm_args)
 
             temp_files = self.glob_data_dirs(os.path.join('*', "tmp", "*.dat"))
@@ -96,6 +103,9 @@ class TestStorageEngineUpgrade(Tester):
     def _set_upgrade_options(self, node):
         if CC5_RE.match(node.get_cassandra_version().vstring):
             node.set_configuration_options(upgrade_options(self.starting_meta, indev_cc5))
+        elif node.is_converged_core() and node.get_cassandra_version() >= MAJOR_VERSION_6:
+            # self.starting_meta is Apache Cassandra 5.0
+            node.set_configuration_options({'storage_compatibility_mode': 'CASSANDRA_5'})
 
     def test_update_and_drop_column(self):
         """
