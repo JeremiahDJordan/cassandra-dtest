@@ -16,11 +16,11 @@ from multiprocessing import Event, Process, Queue
 from cassandra import ConsistencyLevel, InvalidRequest, Unauthorized, WriteFailure, WriteTimeout
 from cassandra.cluster import EXEC_PROFILE_GRAPH_DEFAULT, EXEC_PROFILE_GRAPH_SYSTEM_DEFAULT, Cluster, GraphExecutionProfile
 from cassandra.graph import GraphOptions
-from cassandra.policies import WhiteListRoundRobinPolicy
+from cassandra.policies import FallthroughRetryPolicy, WhiteListRoundRobinPolicy
 from cassandra.query import BatchStatement, BatchType, SimpleStatement
 from ccmlib.node import NodeError, ToolError
 
-from dtest import Tester, mk_bman_path
+from dtest import Runner, Tester, mk_bman_path
 from tools.assertions import assert_all, assert_none, assert_not_running, assert_one
 from tools.misc import generate_ssl_stores
 from .dse_procedure import (DSE_6_9_STALE_VERSION_HINT_ERROR, DSE_JVM_OPTIONS, DSE_START_SCHEMA_READ_ERRORS,
@@ -723,6 +723,74 @@ class DseRollbackMixin(object):
         wait_for_hints_files_gone(node1, self.MODE_HINTS)
         node1.stop(wait_other_notice=True)
         self._assert_alone_rows(node2, node3, rows)
+
+    def test_writes_while_a_dse_node_restarts(self):
+        """
+        A DSE node restarts next to two nodes in the DSE mode that serve writes at ONE: none of them fails, and the DSE
+        node has every write on its own once their hints are delivered, those made while its status was hibernate too.
+        """
+        self.prepare()
+        node1, node2, node3 = self._start_dse_nodes()
+        session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
+        session.execute("CREATE KEYSPACE ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}")
+        session.execute("CREATE TABLE ks.t (k int PRIMARY KEY, v int)")
+        session.cluster.control_connection.wait_for_schema_agreement()
+        session.cluster.shutdown()
+        # node2 stays on DSE: on 127.0.0.1 DSE doesn't wait for gossip to settle, and hardly hibernates
+        upgraded = [node1, node3]
+        self.upgrade_to_starting_version(nodes=upgraded)
+
+        sessions = [self.patient_exclusive_cql_connection(node, protocol_version=self.protocol_version,
+                                                          retry_policy=FallthroughRetryPolicy(), request_timeout=20)
+                    for node in upgraded]
+        insert = SimpleStatement("INSERT INTO ks.t (k, v) VALUES (%s, %s)", consistency_level=ConsistencyLevel.ONE)
+        written = []
+
+        def write(k):
+            sessions[k % 2].execute(insert, (k, k))
+            written.append(k)
+            time.sleep(0.01)
+
+        normal = 'Node /{}:7000 state jump to NORMAL'.format(node2.address())
+        writer = Runner(write)
+        writer.start()
+        try:
+            node2.stop(wait_other_notice=True)
+            marks = [(node, node.mark_log(), node.mark_log(filename='debug.log')) for node in upgraded]
+            mark = node2.mark_log()
+            node2.start(wait_other_notice=False, wait_for_binary_proto=False)
+            for node, _, debug_mark in marks:
+                node.watch_log_for('Not marking /{}:7000 alive due to dead state'.format(node2.address()), from_mark=debug_mark,
+                                   filename='debug.log')
+            hibernating = len(written)
+            time.sleep(5)
+            while_hibernating = len(written) - hibernating
+            for node, system_mark, _ in marks:
+                assert not node.grep_log(normal, from_mark=system_mark), 'node2 hibernated for less than 5 s on ' + node.name
+            # the writes alternate between the two nodes, and the first may have started before
+            assert while_hibernating > 2, 'no writes through both nodes while node2 was hibernating'
+            for node, system_mark, _ in marks:
+                node.watch_log_for(normal, from_mark=system_mark)
+            node2.wait_for_binary_interface(from_mark=mark)
+            # writes the restarted node takes itself
+            time.sleep(10)
+        finally:
+            writer.stop()
+        for session in sessions:
+            session.cluster.shutdown()
+        logger.info('{} writes, {} of them in 5 s while node2 was hibernating'.format(len(written), while_hibernating))
+
+        # the last hint is on disk after the write timeout (15 s), its check (2.5 s) and the flush of the hints (10 s)
+        time.sleep(35)
+        for node in upgraded:
+            wait_for_hints_files_gone(node, '*.hints')
+        for node in upgraded:
+            node.stop(wait_other_notice=True)
+        session = self.patient_exclusive_cql_connection(node2, protocol_version=self.protocol_version)
+        rows = set((row.k, row.v) for row in session.execute(SimpleStatement("SELECT k, v FROM ks.t", consistency_level=ConsistencyLevel.ONE)))
+        session.cluster.shutdown()
+        lost = [k for k in written if (k, k) not in rows]
+        assert not lost, '{} of {} writes are missing on node2, the first {} and the last {}'.format(len(lost), len(written), lost[0], lost[-1])
 
     @pytest.mark.skip(reason=VIEWS_REFUSED)
     def test_two_key_view_writes_of_killed_nodes(self):
