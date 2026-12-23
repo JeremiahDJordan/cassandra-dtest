@@ -1,4 +1,5 @@
 import pytest
+import re
 import time
 import logging
 
@@ -34,6 +35,17 @@ class TestRebuild(Tester):
             r'failed to send a stream message/data to peer /127.0.0.2:7000',
             r'java.lang.InterruptedException'
         )
+
+    def _wait_for_datacenter(self, datacenter, new_node, timeout=60):
+        """
+        Waits until the snitch of each node has loaded the topology file with the new node's data center.
+        """
+        expected = re.compile(r'^Datacenter: {}\n((?!Datacenter).*\n)*UN +{} '.format(datacenter, re.escape(new_node.address())), re.MULTILINE)
+        for node in self.cluster.nodelist():
+            deadline = time.time() + timeout
+            while not expected.search(node.nodetool('status').stdout):
+                assert time.time() < deadline, '{} does not see {} in {} after {} s'.format(node.name, new_node.name, datacenter, timeout)
+                time.sleep(0.5)
 
     def test_simple_rebuild(self):
         """
@@ -76,8 +88,7 @@ class TestRebuild(Tester):
         cluster.add(node2, False, data_center='dc2')
         node2.start(wait_for_binary_proto=True)
 
-        # wait for snitch to reload
-        time.sleep(60)
+        self._wait_for_datacenter('dc2', node2)
         # alter keyspace to replicate to dc2
         session = self.patient_exclusive_cql_connection(node2)
         session.execute("ALTER KEYSPACE ks WITH REPLICATION = {'class':'NetworkTopologyStrategy', 'dc1':1, 'dc2':1};")
@@ -292,8 +303,7 @@ class TestRebuild(Tester):
         cluster.add(node2, False, data_center='dc2')
         node2.start(wait_for_binary_proto=True)
 
-        # wait for snitch to reload
-        time.sleep(60)
+        self._wait_for_datacenter('dc2', node2)
         # alter keyspace to replicate to dc2
         session = self.patient_exclusive_cql_connection(node2)
         session.execute("ALTER KEYSPACE ks1 WITH REPLICATION = {'class':'NetworkTopologyStrategy', 'dc1':1, 'dc2':1};")
@@ -432,8 +442,7 @@ class TestRebuild(Tester):
         cluster.add(node3, False, data_center='dc3')
         node3.start(wait_for_binary_proto=True)
 
-        # wait for snitch to reload
-        time.sleep(60)
+        self._wait_for_datacenter('dc3', node3)
         # alter keyspace to replicate to dc3
         session = self.patient_exclusive_cql_connection(node3)
         session.execute("ALTER KEYSPACE ks1 WITH REPLICATION = {'class':'NetworkTopologyStrategy', 'dc1':1, 'dc2':1, 'dc3':1};")
