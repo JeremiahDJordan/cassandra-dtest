@@ -3,6 +3,7 @@ try:
     import collections.abc as collections
 except ImportError:
     import collections
+import functools
 import logging
 import os
 import platform
@@ -13,6 +14,7 @@ from datetime import datetime
 from ccmlib.version import LooseVersion
 # Python 3 imports
 from itertools import zip_longest
+from types import SimpleNamespace
 
 import ccmlib.repository
 import netifaces as ni
@@ -105,6 +107,9 @@ def pytest_addoption(parser):
                      help="Comma-separated list of target version names (e.g., 'indev_5_0_x'). Narrows results from --upgrade-version-selection")
     parser.addoption("--upgrade-target-version-only", action="store_true", default=False,
                      help="When running upgrade tests, only run tests upgrading to the current version")
+    parser.addoption("--upgrade-cluster-per-test", action="store_true", default=False,
+                     help="Start a cluster for each generated upgrade test instead of sharing one, and its upgrade, among "
+                          "the tests that need the same cluster")
     parser.addoption("--metatests", action="store_true", default=False,
                      help="Run only meta tests")
 
@@ -447,8 +452,7 @@ def _skip_msg(current_running_version, since_version, max_version):
             return "%s > %s" % (current_running_version, max_version)
 
 
-@pytest.fixture(autouse=True)
-def fixture_since(request, fixture_dtest_setup):
+def _check_since(request, dtest_config):
     if request.node.get_closest_marker('since'):
         max_version_str = request.node.get_closest_marker('since').kwargs.get('max_version', None)
         max_version = None
@@ -489,7 +493,7 @@ def fixture_since(request, fixture_dtest_setup):
             # use that to check.
             # Use cassandra_version_from_build as it's guaranteed to be a LooseVersion
             # whereas cassandra_version may be a string if set in the cli options
-            current_running_version = fixture_dtest_setup.dtest_config.cassandra_version_from_build
+            current_running_version = dtest_config.cassandra_version_from_build
             skip_msg = _skip_msg(current_running_version, since, max_version)
             if skip_msg:
                 pytest.skip(skip_msg)
@@ -500,8 +504,7 @@ def _skip_ported_msg(current_running_version, ported_from_version):
         return "ported to in-JVM from %s >= %s" % (ported_from_version, current_running_version)
 
 
-@pytest.fixture(autouse=True)
-def fixture_ported_to_in_jvm(request, fixture_dtest_setup):
+def _check_ported_to_in_jvm(request, dtest_config):
     """
     Adds a new mark called 'ported_to_in_jvm' which denotes that a test was ported to an in-JVM dtest.
 
@@ -542,7 +545,7 @@ def fixture_ported_to_in_jvm(request, fixture_dtest_setup):
             # use that to check.
             # Use cassandra_version_from_build as it's guaranteed to be a LooseVersion
             # whereas cassandra_version may be a string if set in the cli options
-            current_running_version = fixture_dtest_setup.dtest_config.cassandra_version_from_build
+            current_running_version = dtest_config.cassandra_version_from_build
 
             # vnodes weren't supported nor tested before 4.1, so we can't skip them if the version is older than that
             if use_vnodes and loose_version_compare(current_running_version, LooseVersion('4.1')) < 0:
@@ -553,13 +556,42 @@ def fixture_ported_to_in_jvm(request, fixture_dtest_setup):
                 pytest.skip(skip_msg)
 
 
-@pytest.fixture(autouse=True)
-def fixture_skip_version(request, fixture_dtest_setup):
+def _check_skip_version(request, dtest_config):
     marker = request.node.get_closest_marker('skip_version')
     if marker is not None:
         version_to_skip = LooseVersion(marker.args[0])
-        if version_to_skip == fixture_dtest_setup.dtest_config.cassandra_version_from_build:
+        if version_to_skip == dtest_config.cassandra_version_from_build:
             pytest.skip(reason="Test marked not to run on version %s" % version_to_skip)
+
+
+@functools.lru_cache(maxsize=None)
+def version_skip_reason(item):
+    """
+    Why a test is skipped on the versions it runs with, or None.
+    """
+    dtest_config = DTestConfig()
+    dtest_config.setup(item.config)
+    request = SimpleNamespace(node=item, cls=item.cls, config=item.config)
+    try:
+        for check in (_check_since, _check_ported_to_in_jvm, _check_skip_version):
+            check(request, dtest_config)
+    except pytest.skip.Exception as e:
+        return e.msg
+
+
+@pytest.fixture(autouse=True)
+def fixture_since(request, fixture_dtest_setup):
+    _check_since(request, fixture_dtest_setup.dtest_config)
+
+
+@pytest.fixture(autouse=True)
+def fixture_ported_to_in_jvm(request, fixture_dtest_setup):
+    _check_ported_to_in_jvm(request, fixture_dtest_setup.dtest_config)
+
+
+@pytest.fixture(autouse=True)
+def fixture_skip_version(request, fixture_dtest_setup):
+    _check_skip_version(request, fixture_dtest_setup.dtest_config)
 
 
 @pytest.fixture(scope='session', autouse=True)

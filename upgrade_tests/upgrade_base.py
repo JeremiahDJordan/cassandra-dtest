@@ -11,9 +11,10 @@ from abc import ABCMeta
 
 from ccmlib.common import get_available_jdk_versions, get_jdk_version_int, get_version_from_build, is_win, update_java_version
 
-from .dse_procedure import (DSE_JVM_OPTIONS, DSE_START_SCHEMA_READ_ERRORS, FLUSH_OPTIONS, dse_to_cc4_ignore_log_patterns,
-                            restart_dse_nodes_without_peer_tokens, set_dse_options, set_jvm_options,
-                            stop_dse_nodes_for_upgrade)
+from .dse_procedure import (DSE_JVM_OPTIONS, DSE_SHARED_CLUSTER_JVM_OPTIONS, DSE_START_SCHEMA_READ_ERRORS, FLUSH_OPTIONS,
+                            dse_to_cc4_ignore_log_patterns, restart_dse_nodes_without_peer_tokens, set_dse_options,
+                            set_jvm_options, stop_dse_nodes_for_upgrade)
+from .shared_cluster import SETTLE_SECONDS, cluster_config
 from .upgrade_manifest import (CASSANDRA_4_0, DSE_5_1, DSE_6_8, DSE_6_9, DSE_FAMILIES, HCD_1, dse_mode_path,
                                get_cluster_class, upgrade_options)
 
@@ -33,11 +34,23 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
     versions above 3.0, this will test the upgrade path from 3.0 to HEAD.
     """
     NODES, RF, __test__, CL, UPGRADE_PATH = 2, 1, False, None, None
+    # whether tests of the class run on one cluster with other tests of its upgrade path, see shared_cluster.py
+    SHARES_CLUSTER = False
     # the keyspace prepare() creates; a test that needs another one adds a suffix to its name
     keyspace = 'ks'
 
+    @pytest.fixture
+    def fixture_dtest_setup(self, request):
+        test = request.config.shared_clusters.test_for(request)
+        yield test.dtest_setup if test else request.getfixturevalue('fixture_dtest_setup')
+        if test:
+            request.config.shared_clusters.finish(request, test)
+
     @pytest.fixture(autouse=True)
     def fixture_add_additional_log_patterns(self, fixture_dtest_setup):
+        self.add_log_patterns(fixture_dtest_setup)
+
+    def add_log_patterns(self, fixture_dtest_setup):
         # known non-critical bug during teardown:
         # https://issues.apache.org/jira/browse/CASSANDRA-12340
         if fixture_dtest_setup.dtest_config.cassandra_version_from_build < '2.2':
@@ -98,6 +111,33 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
 
         self.protocol_version = protocol_version if protocol_version is not None else self.UPGRADE_PATH.starting_meta.max_proto_v
 
+        start_rpc = kwargs.pop('start_rpc', False)
+
+        def start_cluster():
+            self._start_cluster(nodes, ordered, use_cache, use_thrift, start_rpc, extra_config_options)
+
+        if self.shared_cluster_test:
+            config = 'different options' if use_cache or use_thrift or start_rpc or extra_config_options \
+                else cluster_config(self, nodes, ordered)
+            self.shared_cluster_test.cluster.start_once(config, start_cluster)
+        else:
+            start_cluster()
+
+        cluster = self.cluster
+        node1 = cluster.nodelist()[0]
+        time.sleep(0.2)
+
+        logger.info("nodes started on {}, connecting with protocol_version: {}; cl: ".format(cluster.version(), self.protocol_version, cl))
+        if cl:
+            session = self.patient_cql_connection(node1, protocol_version=self.protocol_version, consistency_level=cl, **kwargs)
+        else:
+            session = self.patient_cql_connection(node1, protocol_version=self.protocol_version, **kwargs)
+        if create_keyspace:
+            create_ks(session, self.keyspace, rf)
+
+        return self._with_own_statements(session)
+
+    def _start_cluster(self, nodes, ordered, use_cache, use_thrift, start_rpc, extra_config_options):
         cluster = self.cluster
 
         self.reinit_cluster_for_family(self.UPGRADE_PATH.starting_meta)
@@ -136,7 +176,6 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
         if use_thrift:
             cluster.set_configuration_options(values={'start_rpc': 'true'})
 
-        start_rpc = kwargs.pop('start_rpc', False)
         if start_rpc:
             cluster.set_configuration_options(values={'start_rpc': True})
 
@@ -161,24 +200,14 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
                 cluster.set_configuration_options(values={option: supported_default_value})
 
         cluster.populate(nodes)
-        if self.is_dse_mode_path():
-            set_jvm_options(cluster.nodelist(), *DSE_JVM_OPTIONS)
+        dse_options = DSE_JVM_OPTIONS if self.is_dse_mode_path() else ()
+        if self.shared_cluster_test and self.UPGRADE_PATH.starting_meta.family in DSE_FAMILIES:
+            dse_options += DSE_SHARED_CLUSTER_JVM_OPTIONS
+        if dse_options:
+            set_jvm_options(cluster.nodelist(), *dse_options)
         cluster.start()
         if self.is_dse_mode_path():
             restart_dse_nodes_without_peer_tokens(cluster)
-
-        node1 = cluster.nodelist()[0]
-        time.sleep(0.2)
-
-        logger.info("nodes started on {}, connecting with protocol_version: {}; cl: ".format(cluster.version(), self.protocol_version, cl))
-        if cl:
-            session = self.patient_cql_connection(node1, protocol_version=self.protocol_version, consistency_level=cl, **kwargs)
-        else:
-            session = self.patient_cql_connection(node1, protocol_version=self.protocol_version, **kwargs)
-        if create_keyspace:
-            create_ks(session, self.keyspace, rf)
-
-        return session
 
     def do_upgrade(self, session, use_thrift=False, return_nodes=False, extra_config_options=None, **kwargs):
         """
@@ -189,18 +218,22 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
         returned instead. `extra_config_options` are set on the upgraded node.
         """
         session.cluster.shutdown()
-        self.install_nodetool_legacy_parsing()
+        if self.shared_cluster_test:
+            assert not use_thrift and not extra_config_options, 'the test upgrades a node with options: mark it with own_cluster'
+            self.shared_cluster_test.wait_for_upgrade()
+        else:
+            self.upgrade_first_node(use_thrift, extra_config_options)
         node1 = self.cluster.nodelist()[0]
         node2 = self.cluster.nodelist()[1]
-        new_version_from_build = self.upgrade_node(node1, use_thrift, extra_config_options=extra_config_options)
 
-        logger.info("node1 started on {}, connecting with protocol_version: {}; cl: ".format(new_version_from_build, self.protocol_version, self.CL))
+        logger.info("node1 started on {}, connecting with protocol_version: {}; cl: ".format(node1.get_cassandra_version(), self.protocol_version, self.CL))
         sessions_and_meta = []
         if self.CL:
             session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version, consistency_level=self.CL, **kwargs)
         else:
             session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version, **kwargs)
         session.set_keyspace(self.keyspace)
+        self._with_own_statements(session)
 
         if return_nodes:
             sessions_and_meta.append((True, session, node1))
@@ -213,6 +246,7 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
         else:
             session = self.patient_exclusive_cql_connection(node2, protocol_version=self.protocol_version, **kwargs)
         session.set_keyspace(self.keyspace)
+        self._with_own_statements(session)
 
         if return_nodes:
             sessions_and_meta.append((False, session, node2))
@@ -223,10 +257,26 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
         # CASSANDRA-11396 was the impetus for this change, wherein some apparent perf noise was preventing
         # CL.ALL from being reached. The newly upgraded node needs to settle because it has just barely started, and each
         # non-upgraded node needs a chance to settle as well, because the entire cluster (or isolated nodes) may have been doing resource intensive activities
-        # immediately before.
+        # immediately before. The nodes of a shared cluster settle once, after its upgrade.
         for s in sessions_and_meta:
-            time.sleep(5)
+            if not self.shared_cluster_test:
+                time.sleep(SETTLE_SECONDS)
             yield s
+
+    def _with_own_statements(self, session):
+        """
+        Makes the statements a test prepares differ from those of the other tests of its cluster by a comment. A node that
+        doesn't know the version of every node identifies an unqualified statement by its text without the keyspace, so
+        tests that prepare the same text would write to each other's tables (CASSANDRA-15252).
+        """
+        if self.shared_cluster_test:
+            prepare = session.prepare
+            session.prepare = lambda query, *args, **kwargs: prepare('/* {} */ {}'.format(self.keyspace, query), *args, **kwargs)
+        return session
+
+    def upgrade_first_node(self, use_thrift=False, extra_config_options=None):
+        self.install_nodetool_legacy_parsing()
+        self.upgrade_node(self.cluster.nodelist()[0], use_thrift, extra_config_options=extra_config_options)
 
     def flush(self, *keyspaces):
         """
@@ -274,6 +324,8 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
             options = ('-Dcassandra.storage_compatibility_mode.allow_ddl=true',) \
                 if self.UPGRADE_PATH.starting_meta.family == DSE_5_1 else ()
             set_jvm_options([node], *options)
+        elif self.shared_cluster_test and self.UPGRADE_PATH.starting_meta.family in DSE_FAMILIES:
+            set_jvm_options([node])
 
         # this is a bandaid; after refactoring, upgrades should account for protocol version
         new_version_from_build = get_version_from_build(node.get_install_dir())
@@ -298,7 +350,11 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
             node.set_configuration_options(values={'start_rpc': 'true'})
 
         if start:
-            node.start(wait_for_binary_proto=True)
+            # a node that refuses to start fails here at once, not after the time its peers have to notice it
+            peers = [(peer, peer.mark_log()) for peer in self.cluster.nodelist() if peer is not node and peer.is_live()]
+            node.start(wait_other_notice=False, wait_for_binary_proto=True)
+            for peer, mark in peers:
+                peer.watch_log_for_alive(node, from_mark=mark)
         return new_version_from_build
 
     def upgrade_remaining_nodes(self, extra_config_options=None):

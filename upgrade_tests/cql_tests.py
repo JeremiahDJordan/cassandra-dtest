@@ -47,6 +47,7 @@ def timestamp_before_cas():
 
 
 class TestCQL(UpgradeTester):
+    SHARES_CLUSTER = True
 
     @staticmethod
     def _family_is_40_or_greater(family):
@@ -101,6 +102,7 @@ class TestCQL(UpgradeTester):
             assert_all(cursor, "SELECT * FROM users", [[UUID('f47ac10b-58cc-4372-a567-0e02b2c3d479'), 37, None, None], [UUID('550e8400-e29b-41d4-a716-446655440000'), 36, None, None]])
 
     @since('2.0', max_version='2.99')  # 3.0+ not compatible with protocol version 2
+    @pytest.mark.own_cluster('protocol version 2, and log errors it expects')
     def test_large_collection_errors(self):
         """ For large collections, make sure that we are printing warnings """
         for version in self.get_node_versions():
@@ -324,6 +326,7 @@ class TestCQL(UpgradeTester):
                 [30, 'Yet one more message', None]])
 
     @pytest.mark.no_vnodes
+    @pytest.mark.shared_cluster(ordered=True)
     def test_limit_ranges(self):
         """ Validate LIMIT option for 'range queries' in SELECT statements """
         self.skip_from_dse_6(DSE_REFUSES_COMPACT_STORAGE)
@@ -1166,6 +1169,7 @@ class TestCQL(UpgradeTester):
             assert_all(cursor, "SELECT * FROM users WHERE KEY='user1'", [])
 
     @pytest.mark.no_vnodes
+    @pytest.mark.shared_cluster(ordered=True)
     def test_undefined_column_handling(self):
         cursor = self.prepare(ordered=True)
 
@@ -1189,6 +1193,7 @@ class TestCQL(UpgradeTester):
 
             assert_all(cursor, "SELECT v2 FROM test WHERE k = 1", [[None]])
 
+    @pytest.mark.shared_cluster(nodes=3)
     def test_range_tombstones(self):
         """ Test deletion by 'composite prefix' (range tombstones) """
         # Uses 3 nodes just to make sure RowMutation are correctly serialized
@@ -1529,6 +1534,7 @@ class TestCQL(UpgradeTester):
             assert_all(cursor, "SELECT * FROM test WHERE token(k1, k2) > " + str(-((2 ** 63) - 1)), [[0, 2, 2, 2], [0, 3, 3, 3], [0, 0, 0, 0], [0, 1, 1, 1]])
 
     @since('2', max_version='3.99')
+    @pytest.mark.own_cluster('starts Thrift')
     def test_cql3_insert_thrift(self):
         """
         Check that we can insert from thrift into a CQL3 table
@@ -1566,6 +1572,7 @@ class TestCQL(UpgradeTester):
             assert_one(cursor, "SELECT * FROM test", [2, 4, 8])
 
     @since('2', max_version='3.99')
+    @pytest.mark.own_cluster('starts Thrift')
     def test_cql3_non_compound_range_tombstones(self):
         """
         Checks that 3.0 serializes RangeTombstoneLists correctly
@@ -1693,6 +1700,7 @@ class TestCQL(UpgradeTester):
             assert_one(cursor, "SELECT * FROM test", [2, 2, None, None])
 
     @pytest.mark.no_vnodes
+    @pytest.mark.shared_cluster(ordered=True)
     def test_only_pk(self):
         """
         Check table with only a PK (part of #4361)
@@ -1795,6 +1803,7 @@ class TestCQL(UpgradeTester):
             assert_row_count(cursor, 'test', 2)
 
     @pytest.mark.no_vnodes
+    @pytest.mark.shared_cluster(ordered=True)
     def test_composite_index_with_pk(self):
 
         cursor = self.prepare(ordered=True)
@@ -1859,6 +1868,7 @@ class TestCQL(UpgradeTester):
                 assert_invalid(cursor, "SELECT content FROM blogs WHERE time1 = 1 AND time2 > 0 AND author='foo'")
 
     @pytest.mark.no_vnodes
+    @pytest.mark.shared_cluster(ordered=True)
     def test_limit_bugs(self):
         """
         Test for LIMIT bugs from #4579
@@ -1948,6 +1958,7 @@ class TestCQL(UpgradeTester):
             assert_invalid(cursor, "SELECT * FROM compositetest WHERE ctime=12345679  AND key='key3' AND ctime<=12345680 LIMIT 3;")
 
     @pytest.mark.no_vnodes
+    @pytest.mark.shared_cluster(ordered=True)
     def test_order_by_multikey(self):
         """
         Test for #4612 bug and more generally order by when multiple C* rows are queried
@@ -2378,6 +2389,7 @@ class TestCQL(UpgradeTester):
             assert_one(cursor, "SELECT l1, l2 FROM test WHERE k = 0", [[1, 24, 3], [4, 42, 6]])
 
     @pytest.mark.no_vnodes
+    @pytest.mark.shared_cluster(ordered=True)
     def test_composite_index_collections(self):
         cursor = self.prepare(ordered=True)
         cursor.execute("""
@@ -3044,6 +3056,7 @@ class TestCQL(UpgradeTester):
             assert_one(cursor, "SELECT * FROM test", [0, ''.encode()])
 
     @since('2', max_version='3.99')
+    @pytest.mark.own_cluster('starts Thrift')
     def test_rename(self):
         cursor = self.prepare(start_rpc=True)
 
@@ -3261,6 +3274,7 @@ class TestCQL(UpgradeTester):
                 assert_invalid(cursor, "DELETE FROM test2 WHERE k = 0 AND i > 0 IF v = 'foo'")
 
     @pytest.mark.no_vnodes
+    @pytest.mark.shared_cluster(ordered=True)
     def test_range_key_ordered(self):
         cursor = self.prepare(ordered=True)
 
@@ -3411,6 +3425,7 @@ class TestCQL(UpgradeTester):
             assert_one(cursor, "SELECT * FROM test", [1, set([2])])
 
     @pytest.mark.no_vnodes
+    @pytest.mark.shared_cluster(ordered=True)
     def test_select_distinct(self):
         self.skip_from_dse_6(DSE_REFUSES_COMPACT_STORAGE)
         cursor = self.prepare(ordered=True)
@@ -3751,6 +3766,7 @@ class TestCQL(UpgradeTester):
                         continue
                     assert not [event for event in events if 'mismatch' in event.lower()], (keyspace, table, events)
 
+    @pytest.mark.own_cluster('one data directory')
     def test_unqueried_cells_older_than_row_marker(self):
         """
         A read at ALL through either node of a column of a row whose other columns have cells older than its row marker
@@ -4511,6 +4527,7 @@ class TestCQL(UpgradeTester):
             assert_invalid(cursor, "SELECT v1, v2, v3 FROM test WHERE k = 0 AND (v1, v3) > (1, 0)")
 
     @since('2.0', max_version='2.99')  # 3.0+ not compatible with protocol version 2
+    @pytest.mark.own_cluster('protocol version 2')
     def test_v2_protocol_IN_with_tuples(self):
         """
         @jira_ticket CASSANDRA-8062
@@ -5771,6 +5788,7 @@ class TestCQL(UpgradeTester):
             assert_one(cursor, "SELECT * FROM {}.bar".format(foo), [0, 0])
 
     @since('3.0')
+    @pytest.mark.own_cluster('turns on materialized views, and can upgrade every node')
     def test_materialized_view_simple(self):
         """
         Test that creates and populate a simple materialized view.
@@ -5825,6 +5843,7 @@ class TestCQL(UpgradeTester):
             retry_till_success(assert_all, cursor, "SELECT v, t FROM foo.view1 WHERE k = 0", [[i, 10 - i - 1] for i in range(0, 10)],
                                bypassed_exception=AssertionError)
 
+    @pytest.mark.own_cluster('the upgraded node refuses to start')
     def test_materialized_view_from_dse_6_refused(self):
         """
         A node upgraded from DSE 6.8 or 6.9 to converged core 4.0 doesn't start while the schema has a view created on

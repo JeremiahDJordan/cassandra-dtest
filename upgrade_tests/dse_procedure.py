@@ -21,6 +21,9 @@ DSE_CC4_FIRST_HANDSHAKE_ERROR = r'Peer /?[0-9.]+(:\d+)? has a version \(102\) th
 # DSE counts an upgraded node as the DSE release it ran and sends it the SAI multi-range reads it sends only to DSE
 # nodes, unless the procedure turns them off
 DSE_JVM_OPTIONS = ('-Ddse.disable_endpoint_group_range_reads=true',)
+# a DSE node that has been up for 10 minutes takes a peer for the batchlog only 5 minutes after the peer connected to it,
+# and refuses logged batches when there is no other. A cluster with one test never gets that old
+DSE_SHARED_CLUSTER_JVM_OPTIONS = ('-Ddse.batchlog.min_connection_age_seconds=0',)
 # until a DSE 6.9 node restarts after a rollback, delivering the hints it holds for a node that went back, or that
 # restarted before it, fails in its non-DSE messaging version for that node; the node delivers them after its restart.
 # The log check matches the repr of the error, with the stack trace's line breaks escaped

@@ -80,6 +80,8 @@ class DTestSetup(object):
         self.replacement_node = None
         self.allow_log_errors = False
         self.connections = []
+        # the upgrade test this setup belongs to, if it shares its cluster with others
+        self.shared_cluster_test = None
 
         self.log_saved_dir = "logs"
         try:

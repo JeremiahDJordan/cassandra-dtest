@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 
 class BasePagingTester(UpgradeTester):
+    SHARES_CLUSTER = True
 
     def prepare(self, *args, **kwargs):
         start_on, upgrade_to = self.UPGRADE_PATH.starting_meta, self.UPGRADE_PATH.upgrade_meta
@@ -1483,6 +1484,7 @@ class TestPagingWithDeletions(BasePagingTester, PageAssertionMixin):
             time.sleep(5)
             self.check_all_paging_results(cursor, [], 0, [])
 
+    @pytest.mark.own_cluster('low tombstone thresholds and timeouts')
     def test_failure_threshold_deletions(self):
         """Test that paging throws a failure in case of tombstone threshold """
         if self.RF < self.NODES:

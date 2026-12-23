@@ -225,18 +225,8 @@ def test_failure_due_to_timeout(err, *args):
     on a individual node times out. In most cases this tends to be something
     like watch_log_for hitting the timeout before the desired pattern is seen
     in the node's logs.
-
-    if we failed for one of these reasons - and we're running in docker - run
-    the same "cleanup" logic we run before test execution and test setup begins
-    and for good measure introduce a 2 second sleep. why 2 seconds? because it's
-    magic :) - ideally this gets the environment back into a good state and makes
-    the rerun of flaky tests likely to suceed if they failed in the first place
-    due to environmental issues.
     """
     if issubclass(err[0], OperationTimedOut) or issubclass(err[0], ToolError) or issubclass(err[0], TimeoutError):
-        if running_in_docker():
-            cleanup_docker_environment_before_test_execution()
-            time.sleep(2)
         return True
     else:
         return False
