@@ -744,15 +744,16 @@ class TestUpgrade(Tester):
             node.set_install_dir(version=version_meta.version)
             self.install_legacy_parsing(node)
             logger.debug("Set new cassandra dir for %s: %s" % (node.name, node.get_install_dir()))
+            # ccm writes all of the node's configuration files each time options are set
+            options = dict(upgrade_options(self.test_version_metas[0], version_meta))
             if internode_ssl and node.get_cassandra_version() >= '4.0':
                 # the DSE mode and UPGRADING after it listen on ssl_storage_port without the legacy option
-                node.set_configuration_options({'server_encryption_options': {'enabled': True,
-                                                                              'enable_legacy_ssl_storage_port': not self.is_dse_mode_path()}})
+                options['server_encryption_options'] = {'enabled': True, 'enable_legacy_ssl_storage_port': not self.is_dse_mode_path()}
 
             if LooseVersion(version_meta.family) >= CASSANDRA_5_0 or node.is_converged_core():
                 # only clusters starting from <5.0 will have enable_scripted_user_defined_functions=true
-                node.set_configuration_options({'enable_scripted_user_defined_functions': 'false'})
-            self._set_upgrade_options(node, version_meta)
+                options['enable_scripted_user_defined_functions'] = 'false'
+            node.set_configuration_options(options)
             set_dse_location(node, self.dse_location)
 
         # hacky? yes. We could probably extend ccm to allow this publicly.
@@ -770,8 +771,7 @@ class TestUpgrade(Tester):
             # gossip to construct initial ClusterMetadata will fail on the first node as everything is down
             jvm_args.append('-Dcassandra.shadow_round_timeout_millis=100')
         start_nodes(nodes, jvm_args=jvm_args)
-        for node in nodes:
-            node.nodetool('upgradesstables -a')
+        self.cluster.nodetool_together('upgradesstables -a', nodes)
 
     def _set_upgrade_options(self, node_or_cluster, version_meta):
         node_or_cluster.set_configuration_options(upgrade_options(self.test_version_metas[0], version_meta))
