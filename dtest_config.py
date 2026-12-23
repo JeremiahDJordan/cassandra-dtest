@@ -8,6 +8,13 @@ from pytest import UsageError
 
 logger = logging.getLogger(__name__)
 
+# The waits of a node for its ring's gossip, for the few nodes of a test on one host: 10 s for a joining, moving or
+# leaving node's ranges to reach the others (30 s by default), and 3.5 s for gossip to settle at a start (8 s by default).
+# A node can need longer to see its peers up: ccm's start waits for that, unless it gets wait_other_notice=False.
+NODE_PROPERTIES = [("cassandra.ring_delay_ms", 10000),
+                   ("cassandra.gossip_settle_min_wait_ms", 2000),
+                   ("cassandra.gossip_settle_interval_ms", 500)]
+
 
 class DTestConfig:
     def __init__(self):
@@ -104,13 +111,15 @@ class DTestConfig:
 
     def apply_to_env(self, env, key="JVM_OPTS"):
         current = env.get(key) or ""
+        properties = [] if key != "JVM_EXTRA_OPTS" else NODE_PROPERTIES
         if self.sstable_format:
-            default_sstable_format_prop = " -Dcassandra.sstable.format.default=" + self.sstable_format
-            if not current.__contains__("-Dcassandra.sstable.format.default"):
-                env.update({key: (env.get(key) or "") + default_sstable_format_prop})
+            properties = [("cassandra.sstable.format.default", self.sstable_format)] + properties
+        for name, value in properties:
+            if "-D" + name not in current:
+                current += " -D{}={}".format(name, value)
             else:
-                logger.debug("Skipped adding {} because it is already in the env key {}: {}".format(default_sstable_format_prop, key, current))
-
+                logger.debug("Skipped adding {} because it is already in the env key {}: {}".format(name, key, current))
+        env[key] = current
 
     def get_version_from_build(self):
         # There are times when we want to know the C* version we're testing against

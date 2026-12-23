@@ -206,6 +206,7 @@ class TestRebuild(Tester):
         cluster.add(node3, False, data_center='dc2')
 
         node3.start(wait_other_notice=False, wait_for_binary_proto=True, jvm_args=['-Dcassandra.reset_bootstrap_progress=false'])
+        node3.watch_log_for_alive([node for node in cluster.nodelist() if node is not node3], from_mark=node3.mark)
         # Wait for snitch to be refreshed
         time.sleep(5)
 

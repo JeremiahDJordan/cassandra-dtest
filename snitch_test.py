@@ -85,6 +85,7 @@ class TestGossipingPropertyFileSnitch(Tester):
         matchn2 = 'tiated reconnect to an Internal IP (\/)?{}(:7000)? for the (\/)?{}(:7000)?'.format(NODE2_LISTEN_ADDRESS, NODE2_BROADCAST_ADDRESS)
         node1.watch_log_for(matchn2, filename='debug.log', timeout=60)
         node2.watch_log_for(matchn1, filename='debug.log', timeout=60)
+        node2.watch_log_for('{}.* is now UP'.format(NODE1_BROADCAST_ADDRESS), timeout=60)
 
         # read data from node2 just to make sure data and connectivity is OK
         session = self.patient_exclusive_cql_connection(node2)

@@ -915,7 +915,8 @@ class BootstrapTester(Tester):
                       '-rate', 'threads=10'])
 
         node2 = new_node(cluster)
-        node2.start()
+        # node3 has to start while node2 waits the ring delay before it streams
+        node2.start(jvm_args=['-Dcassandra.ring_delay_ms=30000'])
 
         for _ in range(30):  # wait until node2 shows up
             ntout = node1.nodetool('status').stdout

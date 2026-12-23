@@ -24,7 +24,7 @@ class TestAuth(Tester):
         self.prepare(nodes=3)
         node1, node2, node3 = self.cluster.nodelist()
         node3.stop(wait_other_notice=True)
-        node3.start(join_ring=False, wait_other_notice=False, wait_for_binary_proto=True)
+        self._start_without_joining(node3)
 
         self.patient_exclusive_cql_connection(node=node3, user='cassandra', password='cassandra')
         try:
@@ -55,7 +55,7 @@ class TestAuth(Tester):
                                     binary_interface=('127.0.0.3', 9042))
 
         self.cluster.add(node3, False, data_center="dc1")
-        node3.start(join_ring=False, wait_other_notice=False, wait_for_binary_proto=True)
+        self._start_without_joining(node3)
 
         self.patient_exclusive_cql_connection(node=node3, user='cassandra', password='cassandra')
         try:
@@ -93,7 +93,7 @@ class TestAuth(Tester):
                                     binary_interface=('127.0.0.2', 9042))
                                     
         self.cluster.add(node2, False, data_center="dc1")
-        node2.start(join_ring=False, wait_other_notice=False, wait_for_binary_proto=True)
+        self._start_without_joining(node2)
 
         self.patient_exclusive_cql_connection(node=node2, user='cassandra', password='cassandra')
         session = self.get_session(user='cassandra', password='cassandra')
@@ -137,7 +137,7 @@ class TestAuth(Tester):
                                     binary_interface=('127.0.0.2', 9042))
 
         self.cluster.add(node2, False, data_center="dc1")
-        node2.start(join_ring=False, wait_other_notice=False, wait_for_binary_proto=True)
+        self._start_without_joining(node2)
 
         cathy = self.get_session(node_idx=1, user='cathy', password='12345')
 
@@ -149,7 +149,7 @@ class TestAuth(Tester):
         cassandra = self.get_session(user='cassandra', password='cassandra')
         cassandra.execute("GRANT SELECT ON ks.cf TO cathy")
 
-        node2.start(join_ring=False, wait_other_notice=False, wait_for_binary_proto=True)
+        self._start_without_joining(node2)
         cathy = self.get_session(node_idx=1, user='cathy', password='12345')
 
         rows = list(cathy.execute("SELECT * FROM ks.cf"))
@@ -172,7 +172,7 @@ class TestAuth(Tester):
         cassandra = self.get_session(user='cassandra', password='cassandra')
         cassandra.execute("GRANT MODIFY ON ks.cf TO cathy")
 
-        node2.start(join_ring=False, wait_other_notice=False, wait_for_binary_proto=True)
+        self._start_without_joining(node2)
         cathy = self.get_session(node_idx=1, user='cathy', password='12345')
 
         cathy.execute("INSERT INTO ks.cf (id, val) VALUES (0, 0)")
@@ -186,6 +186,13 @@ class TestAuth(Tester):
 
         rows = list(cathy.execute("TRUNCATE ks.cf"))
         assert len(rows) == 0
+
+    def _start_without_joining(self, node):
+        """
+        Starts the node in `join_ring=false` mode, and waits until it has seen the others up, which hold the roles.
+        """
+        node.start(join_ring=False, wait_other_notice=False, wait_for_binary_proto=True)
+        node.watch_log_for_alive([peer for peer in self.cluster.nodelist() if peer is not node], from_mark=node.mark)
 
     def get_session(self, node_idx=0, user=None, password=None):
         """
