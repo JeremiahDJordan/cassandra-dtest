@@ -30,15 +30,20 @@ DSE_SHARED_CLUSTER_JVM_OPTIONS = ('-Ddse.batchlog.min_connection_age_seconds=0',
 DSE_6_9_STALE_VERSION_HINT_ERROR = (r'IllegalArgumentException: serializedSize\(\) called with non-matching version OSS_\d+'
                                     r'(?:\s|\\[nt])+at org\.apache\.cassandra\.hints\.HintMessage\$Encoded\.serializedSize')
 # at its start, a DSE node can read the schema of a table of its own dse_* keyspaces while a schema push writes it, and
-# log the table's columns as missing: DSE 6 in SchemaManager, DSE 5.1 in SchemaKeyspace (its log time has no 'T')
+# log the table's columns as missing: DSE 6 in SchemaManager, DSE 5.1 in SchemaKeyspace (its log time has no 'T'). A
+# DSE 5.1 node can also get DSE's insights table from another starting node before the table's type; its log has two
+# spaces before the file name, that of converged core 4.0 one. The log check matches the repr of the error
 DSE_START_SCHEMA_READ_ERRORS = (r'Error reading the schema of table dse_\w+\.\w+ in system_schema\.columns',
                                 r'MissingColumns: No partition key columns found in schema table for dse_\w+\.\w+'
                                 r'.*org\.apache\.cassandra\.schema\.SchemaManager\.',
                                 r'\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d+ +SchemaKeyspace\.java:\d+ - No partition columns found for '
                                 r'table dse_\w+\.\w+ in system_schema\.columns',
-                                r'\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d+ +CassandraDaemon\.java:\d+ - Exception in thread '
-                                r'Thread\[MigrationStage:\d+,5,main\]\s+org\.apache\.cassandra\.schema\.SchemaKeyspace\$MissingColumns: '
-                                r'No partition key columns found in schema table for dse_\w+\.\w+')
+                                r'\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d+  CassandraDaemon\.java:\d+ - Exception in thread '
+                                r'Thread\[MigrationStage:\d+,5,main\](?:\s|\\n)+org\.apache\.cassandra\.schema\.SchemaKeyspace\$MissingColumns: '
+                                r'No partition key columns found in schema table for dse_\w+\.\w+',
+                                r'\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d+  CassandraDaemon\.java:\d+ - Exception in thread '
+                                r'Thread\[MigrationStage:\d+,5,main\](?:\s|\\n)+org\.apache\.cassandra\.exceptions\.InvalidRequestException: '
+                                r'Unknown type dse_insights(?:_local)?\.insights_config_type')
 # a handshake line of DSE's debug.log: its time, the peer's address and the messaging version
 HANDSHAKE = re.compile(r'(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),\d+ .*Starting handshake with peer \([^,]*,/([0-9.]+)[^)]*\)'
                        r'.*handshake version: ([^,\s]+)')
