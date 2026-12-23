@@ -24,7 +24,7 @@ from cassandra.query import SimpleStatement
 from dtest import Tester, needs_cms_initialize
 from tools.misc import generate_ssl_stores, new_node
 from . import upgrade_manifest
-from .dse_procedure import (DSE_JVM_OPTIONS, DSE_START_SCHEMA_READ_ERRORS, drain_and_stop, dse_snitch_location,
+from .dse_procedure import (DSE_JVM_OPTIONS, DSE_START_SCHEMA_READ_ERRORS, FLUSH_OPTIONS, drain_and_stop, dse_snitch_location,
                             dse_to_cc4_ignore_log_patterns, repair_after_upgrade, restart_in_mode, restore_environment,
                             rolling_table_options, set_dse_internode_ssl, set_dse_location, set_dse_options, set_jvm_options,
                             start_new_cluster, start_nodes, stop_cluster, stop_dse_nodes_for_upgrade, use_dse_51_jdk,
@@ -539,6 +539,8 @@ class TestUpgrade(Tester):
         cluster.set_install_dir(version=self.test_version_metas[0].version)
         self.install_nodetool_legacy_parsing()
         self.fixture_dtest_setup.reinitialize_cluster_for_different_version()
+        if self.is_dse_mode_path():
+            cluster.set_configuration_options(FLUSH_OPTIONS)
         logger.debug("Versions to test (%s): %s" % (type(self), str([v.version for v in self.test_version_metas])))
 
     def init_config(self):
@@ -725,7 +727,8 @@ class TestUpgrade(Tester):
         self.install_nodetool_legacy_parsing()
         if self.test_version_metas[0].family in DSE_FAMILIES:
             logger.debug('Shutting down nodes: ' + ', '.join(node.name for node in nodes))
-            stop_dse_nodes_for_upgrade(nodes, dse_mode=self.is_dse_mode_path(), wait_other_notice=False)
+            stop_dse_nodes_for_upgrade(nodes, dse_mode=self.is_dse_mode_path(), writes_in_flight=partial,
+                                       wait_other_notice=False)
         else:
             logger.debug('Shutting down nodes: ' + ', '.join(node.name for node in nodes))
             drain_and_stop(nodes, wait_other_notice=False)
@@ -790,7 +793,7 @@ class TestUpgrade(Tester):
             for group in ([[node] for node in nodes] if rolling else [nodes]):
                 if rolling:
                     traffic.wait_for_requests(self)
-                restart_in_mode(group, mode, dse_mode)
+                restart_in_mode(group, mode, dse_mode, writes_in_flight=rolling)
                 if dse_mode and is_converged_core_6_0(self.test_version_metas[-1]):
                     wait_for_one_schema_version(self.cluster)
                 if rolling:
@@ -852,7 +855,7 @@ class TestUpgrade(Tester):
         session.execute("use upgrade")
         for i in range(num):
             x = len(self.row_values) + 1
-            session.execute("UPDATE cf SET v='%d' WHERE k=%d" % (x, x))
+            session.execute(SimpleStatement("UPDATE cf SET v='%d' WHERE k=%d" % (x, x), consistency_level=ConsistencyLevel.ALL))
             self.row_values.add(x)
 
     def _check_values(self, consistency_level=ConsistencyLevel.ALL):

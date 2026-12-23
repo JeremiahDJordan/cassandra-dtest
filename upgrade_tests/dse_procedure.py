@@ -49,8 +49,14 @@ CASSANDRA_AUTH_CLASSES = {'authenticator': 'PasswordAuthenticator',
 PENDING_HINTS_ADDRESS = re.compile(r'^[0-9a-f-]{36}\s+(?:\S*/)?(\S+)\s', re.M)
 # a node's address and host id in a row of `nodetool status`
 STATUS_HOST_ID = re.compile(r'^[UD?][A-Z]\s+(\S+)\s.*?\s([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s', re.M)
+# the tests from and to DSE sync the commit log and flush the hints every second, by default both every 10 s, and wait
+# this long for either
+FLUSH_OPTIONS = {'commitlog_sync_period_in_ms': 1000, 'hints_flush_period_in_ms': 1000}
+FLUSH_WAIT = 3
 # how long the procedure waits after a node stops taking client requests before its hints are checked and it is
-# drained: the requests in flight finish, and the hints they wrote are flushed to their files
+# drained: the requests in flight finish, and the hints they wrote are flushed to their files. A write's hint for a slow
+# replica is written when the write times out, after 15 s in the tests; once every replica acknowledged each write of a
+# test, there is none to come and the tests wait only FLUSH_WAIT
 CLIENTS_STOPPED_WAIT = 15
 # the marker converged core 5.0 writes at its first start in a DSE compatibility mode, which refuses its start outside
 # the DSE modes until it is deleted
@@ -159,7 +165,11 @@ def _host_ids(node):
     return dict(STATUS_HOST_ID.findall(node.nodetool('status')[0]))
 
 
-def stop_dse_nodes_for_upgrade(nodes, dse_mode, **stop_args):
+def _wait_for_requests_in_flight(writes_in_flight):
+    time.sleep(CLIENTS_STOPPED_WAIT if writes_in_flight else FLUSH_WAIT)
+
+
+def stop_dse_nodes_for_upgrade(nodes, dse_mode, writes_in_flight=True, **stop_args):
     """
     Stops DSE nodes to start them on converged core, as the upgrade from DSE does: client requests off, their stored
     batches replayed and their hints for DSE nodes delivered while they are all up, then each drained. Converged core
@@ -172,7 +182,7 @@ def stop_dse_nodes_for_upgrade(nodes, dse_mode, **stop_args):
         node.nodetool('disablebinary')
         node.nodetool('replaybatchlog')
     if dse_mode:
-        time.sleep(CLIENTS_STOPPED_WAIT)
+        _wait_for_requests_in_flight(writes_in_flight)
     kept_hints = {}
     for node in nodes:
         upgraded = {peer.address(): peer.name for peer in node.cluster.nodelist() if not isinstance(peer, DseNode)}
@@ -238,7 +248,7 @@ def wait_for_hints_delivered(node):
     _wait_for_hints_delivered(node, 'listpendinghints', 'This node does not have any pending hints')
 
 
-def restart_in_mode(nodes, mode, dse_mode):
+def restart_in_mode(nodes, mode, dse_mode, writes_in_flight=True):
     """
     Restarts the nodes together in `mode`, UPGRADING or NONE, as the switch out of a compatibility mode does: each
     drained and stopped, then started. From a DSE compatibility mode (`dse_mode`), client requests are turned off before
@@ -248,7 +258,7 @@ def restart_in_mode(nodes, mode, dse_mode):
     if dse_mode:
         for node in nodes:
             node.nodetool('disablebinary')
-        time.sleep(CLIENTS_STOPPED_WAIT)
+        _wait_for_requests_in_flight(writes_in_flight)
     drain_and_stop(nodes, wait_other_notice=False)
     for node in nodes:
         if dse_mode and mode == 'UPGRADING':
@@ -298,7 +308,7 @@ def repair_after_upgrade(cluster):
         node.nodetool('repair -full -pr system_distributed')
 
 
-def restart_after_last_rollback(cluster, rolled_back):
+def restart_after_last_rollback(cluster, rolled_back, writes_in_flight=True):
     """
     Restarts the nodes one at a time once every node runs DSE 6 again, each with client requests off and drained, those
     that stayed on DSE first and those that went back last, without DSE's JVM options, as the last rollback to DSE 6.9
@@ -312,7 +322,7 @@ def restart_after_last_rollback(cluster, rolled_back):
     set_jvm_options(nodes)
     for node in [node for node in nodes if node not in rolled_back] + [node for node in nodes if node in rolled_back]:
         node.nodetool('disablebinary')
-        time.sleep(CLIENTS_STOPPED_WAIT)
+        _wait_for_requests_in_flight(writes_in_flight)
         # the other DSE nodes don't log a drained node as DOWN
         drain_and_stop([node], wait_other_notice=False)
         node.start(wait_other_notice=True, wait_for_binary_proto=True)
@@ -353,7 +363,7 @@ def _wait_for_dse_handshakes(node, peers, since, timeout=60):
         time.sleep(1)
 
 
-def stop_nodes_for_rollback_to_dse(nodes, family, **stop_args):
+def stop_nodes_for_rollback_to_dse(nodes, family, writes_in_flight=True, **stop_args):
     """
     Stops converged core 5.0 nodes in the DSE compatibility mode of `family` to start them on that DSE release, as the
     rollback in place does: their stored batches replayed, client requests off and their hints for the nodes on
@@ -363,7 +373,7 @@ def stop_nodes_for_rollback_to_dse(nodes, family, **stop_args):
     for node in nodes:
         node.nodetool('replaybatchlog')
         node.nodetool('disablebinary')
-    time.sleep(CLIENTS_STOPPED_WAIT)
+    _wait_for_requests_in_flight(writes_in_flight)
     dse_hosts = {}
     for node in nodes:
         peers = {peer.address(): peer for peer in node.cluster.nodelist() if peer is not node}

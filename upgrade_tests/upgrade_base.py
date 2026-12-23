@@ -11,7 +11,7 @@ from abc import ABCMeta
 
 from ccmlib.common import get_available_jdk_versions, get_jdk_version_int, get_version_from_build, is_win, update_java_version
 
-from .dse_procedure import (DSE_JVM_OPTIONS, DSE_START_SCHEMA_READ_ERRORS, dse_to_cc4_ignore_log_patterns,
+from .dse_procedure import (DSE_JVM_OPTIONS, DSE_START_SCHEMA_READ_ERRORS, FLUSH_OPTIONS, dse_to_cc4_ignore_log_patterns,
                             restart_dse_nodes_without_peer_tokens, set_dse_options, set_jvm_options,
                             stop_dse_nodes_for_upgrade)
 from .upgrade_manifest import (CASSANDRA_4_0, DSE_5_1, DSE_6_8, DSE_6_9, DSE_FAMILIES, HCD_1, dse_mode_path,
@@ -140,6 +140,9 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
 
         cluster.set_configuration_options(values={'internode_compression': 'none', 'endpoint_snitch': 'SimpleSnitch'})
 
+        if self.is_dse_mode_path():
+            cluster.set_configuration_options(values=FLUSH_OPTIONS)
+
         if extra_config_options:
             cluster.set_configuration_options(values=extra_config_options)
 
@@ -231,7 +234,8 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
         # stop the nodes, this can fail due to https://issues.apache.org/jira/browse/CASSANDRA-8220 on MacOS
         # for the tests that run against 2.0. You will need to run those in Linux.
         if self.UPGRADE_PATH.starting_meta.family in DSE_FAMILIES:
-            stop_dse_nodes_for_upgrade([node], dse_mode=self.is_dse_mode_path(), gently=True)
+            # the tests write at ALL or with one replica
+            stop_dse_nodes_for_upgrade([node], dse_mode=self.is_dse_mode_path(), writes_in_flight=False, gently=True)
         else:
             node.drain()
             node.stop(gently=True)

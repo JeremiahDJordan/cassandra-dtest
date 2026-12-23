@@ -25,7 +25,7 @@ from dtest import Runner, Tester, mk_bman_path
 from tools.assertions import assert_all, assert_none, assert_not_running, assert_one
 from tools.misc import generate_ssl_stores
 from .dse_procedure import (DSE_6_9_STALE_VERSION_HINT_ERROR, DSE_JVM_OPTIONS, DSE_START_SCHEMA_READ_ERRORS,
-                            GOSSIPING_PROPERTY_FILE_SNITCH,
+                            FLUSH_OPTIONS, FLUSH_WAIT, GOSSIPING_PROPERTY_FILE_SNITCH,
                             assert_no_transaction_logs, drain_and_stop, dse_snitch_location, prepare_files_for_rollback_to_dse, repair_after_upgrade,
                             restart_after_last_rollback, restart_in_mode, rolling_table_options, set_auth_classes, set_dse_internode_ssl,
                             set_dse_location, set_dse_options, set_jvm_options, start_new_cluster, start_nodes, stop_cluster,
@@ -180,6 +180,8 @@ class TestDowngrade(Tester):
         cluster.set_install_dir(version=target_meta.version)
         self.install_nodetool_legacy_parsing()
         self.fixture_dtest_setup.reinitialize_cluster_for_different_version()
+        if self.is_dse_mode_path():
+            cluster.set_configuration_options(FLUSH_OPTIONS)
         logger.debug("Versions to test (%s): %s" % (type(self), str([v.version for v in self.test_version_metas])))
 
     def init_config(self):
@@ -249,7 +251,7 @@ class TestDowngrade(Tester):
         else:
             self._create_schema()
 
-        self.upgrade_to_starting_version(internode_ssl=internode_ssl)
+        self.upgrade_to_starting_version(internode_ssl=internode_ssl, writes_in_flight=False)
 
         self._log_current_ver(self.test_version_metas[0])
 
@@ -294,7 +296,7 @@ class TestDowngrade(Tester):
                 # the data as rolled back, before the repair
                 self._check_values()
                 self._check_counters()
-                restart_after_last_rollback(self.cluster, self.cluster.nodelist())
+                restart_after_last_rollback(self.cluster, self.cluster.nodelist(), writes_in_flight=False)
 
             self._check_values()
             self._check_counters()
@@ -331,7 +333,7 @@ class TestDowngrade(Tester):
                     prepare_files_for_rollback_to_dse(node, version_meta.family)
         elif to_dse:
             logger.debug('Shutting down nodes: ' + ', '.join(node.name for node in nodes))
-            stop_nodes_for_rollback_to_dse(nodes, version_meta.family, wait_other_notice=False)
+            stop_nodes_for_rollback_to_dse(nodes, version_meta.family, writes_in_flight=partial, wait_other_notice=False)
         else:
             for node in nodes:
                 logger.debug('Flushing node: ' + node.name)
@@ -364,11 +366,12 @@ class TestDowngrade(Tester):
             node.set_log_level("INFO")
         start_nodes(nodes, jvm_args=['-Dcassandra.disable_max_protocol_auto_override=true'], **(start_args or {}))
 
-    def upgrade_to_starting_version(self, internode_ssl=False, nodes=None, killed=False, start=True):
+    def upgrade_to_starting_version(self, internode_ssl=False, nodes=None, killed=False, start=True, writes_in_flight=True):
         """
         Upgrades the nodes (all by default), a node at a time, to the version the cluster is rolled back from. With
         *killed*, the nodes were killed and are started on that version as they are, with no drain and no file moved.
-        Without *start*, the nodes are set up on that version and left stopped.
+        Without *start*, the nodes are set up on that version and left stopped. Without *writes_in_flight*, no write
+        before this can still leave a hint.
         """
         starting_meta, target_meta = self.test_version_metas
         from_dse = self.is_dse_mode_path()
@@ -380,7 +383,7 @@ class TestDowngrade(Tester):
                 if killed:
                     assert_no_transaction_logs(node)
                 else:
-                    stop_dse_nodes_for_upgrade([node], dse_mode=True, wait_other_notice=False)
+                    stop_dse_nodes_for_upgrade([node], dse_mode=True, writes_in_flight=writes_in_flight, wait_other_notice=False)
                 old_conf = node.get_conf_dir()
                 node.__class__ = self.cluster.getNodeClass()
                 if not os.path.exists(node.get_conf_dir()):
@@ -473,7 +476,7 @@ class TestDowngrade(Tester):
         session.execute("use upgrade")
         for i in range(num):
             x = len(self.row_values) + 1
-            session.execute("UPDATE cf SET v='%d' WHERE k=%d" % (x, x))
+            session.execute(SimpleStatement("UPDATE cf SET v='%d' WHERE k=%d" % (x, x), consistency_level=ConsistencyLevel.ALL))
             self.row_values.add(x)
 
     def _check_values(self, consistency_level=ConsistencyLevel.ALL):
@@ -801,8 +804,8 @@ class DseRollbackMixin(object):
 
         for node, system_mark, _ in marks:
             node.watch_log_for('Finished hinted handoff of file', from_mark=system_mark, timeout=120)
-        # the last hint is on disk after the write timeout (15 s), its check (2.5 s) and the flush of the hints (10 s)
-        time.sleep(35)
+        # the last hint is on disk after the write timeout (15 s), its check (2.5 s) and the flush of the hints (1 s)
+        time.sleep(25)
         for node in upgraded:
             wait_for_hints_files_gone(node, '*.hints')
         for node in upgraded:
@@ -864,8 +867,8 @@ class DseRollbackMixin(object):
         self.downgrade_to_version(target_meta, partial=True, nodes=(node,), killed=True)
 
     def _kill_after_commit_log_sync(self, node):
-        # the periodic commit log sync runs every 10 seconds
-        time.sleep(15)
+        # the periodic commit log sync
+        time.sleep(FLUSH_WAIT)
         node.stop(gently=False)
 
     def _assert_two_key_rows(self, node, rows):
@@ -1138,8 +1141,8 @@ class DseRollbackMixin(object):
             session.execute(SimpleStatement("INSERT INTO ks.t (k, c, v) VALUES ({}, 0, 'v{}')".format(k, k), consistency_level=ConsistencyLevel.ONE))
         session.execute(SimpleStatement("DELETE FROM ks.t WHERE k = {}".format(deleted), consistency_level=ConsistencyLevel.ONE))
         session.cluster.shutdown()
-        # the periodic commit log sync and the hints flush run every 10 seconds
-        time.sleep(15)
+        # the periodic commit log sync and hints flush: with the other replicas down, each write left its hints at once
+        time.sleep(FLUSH_WAIT)
         node.stop(gently=False)
         for files in (os.path.join('commitlogs', segments), os.path.join('hints', hints)):
             assert glob.glob(os.path.join(node.get_path(), files)), 'no {} on {} when it was killed'.format(files, node.name)
@@ -1263,7 +1266,6 @@ class DseRollbackMixin(object):
         """
         self.prepare()
         target_meta = self.test_version_metas[1]
-        self.cluster.set_configuration_options({'commitlog_sync_period_in_ms': 1000})
         node1, node2, node3 = self._start_dse_nodes()
 
         session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
@@ -1273,7 +1275,7 @@ class DseRollbackMixin(object):
         session.cluster.control_connection.wait_for_schema_agreement()
         session.cluster.shutdown()
 
-        self.upgrade_to_starting_version(nodes=[node1])
+        self.upgrade_to_starting_version(nodes=[node1], writes_in_flight=False)
         session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
         for k in range(10):
             for table in ('ks.truncated', 'ks.kept'):
@@ -1282,8 +1284,8 @@ class DseRollbackMixin(object):
         for table in ('ks.truncated', 'ks.kept'):
             session.execute(SimpleStatement("INSERT INTO {} (k, v) VALUES (10, 10)".format(table), consistency_level=ConsistencyLevel.ALL))
         session.cluster.shutdown()
-        # the periodic commit log sync runs every second
-        time.sleep(3)
+        # the periodic commit log sync; every replica has each write, so none leaves a hint
+        time.sleep(FLUSH_WAIT)
         node1.stop(gently=False)
         # ks.kept wasn't flushed, so its rows, and the segment with the writes from before the truncation, stay
         flushed = glob.glob(os.path.join(node1.get_path(), 'data*', 'ks', 'kept-*', '*-Data.db'))
