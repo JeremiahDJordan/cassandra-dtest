@@ -123,12 +123,13 @@ class TestMaterializedViews(Tester):
     def _wait_for_view(self, ks, view):
         logger.debug("waiting for view")
 
+        # the table of the builds in progress is empty before a build starts too
         def _view_build_finished(node):
             s = self.patient_exclusive_cql_connection(node)
-            query = "SELECT * FROM %s WHERE keyspace_name='%s' AND view_name='%s'" %\
-                    (self._build_progress_table(), ks, view)
+            query = "SELECT * FROM system.built_views WHERE keyspace_name='%s' AND view_name='%s'" % (ks, view)
             result = list(s.execute(query))
-            return len(result) == 0
+            # Cassandra before 3.6 has no status_replicated
+            return len(result) == 1 and getattr(result[0], 'status_replicated', True)
 
         for node in self.cluster.nodelist():
             if node.is_running():
