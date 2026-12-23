@@ -1119,6 +1119,7 @@ class TestCQL(UpgradeTester):
 
     def test_no_range_ghost(self):
         cursor = self.prepare()
+        ks1 = self.keyspace + '1'
 
         cursor.execute("""
             CREATE TABLE test (
@@ -1128,9 +1129,8 @@ class TestCQL(UpgradeTester):
         """)
 
         # Example from #3505
-        cursor.execute("CREATE KEYSPACE ks1 with replication = { 'class' : 'SimpleStrategy', 'replication_factor' : 1 };")
-        cursor.execute("""
-            CREATE COLUMNFAMILY ks1.users (
+        cursor.execute("CREATE KEYSPACE " + ks1 + " with replication = { 'class' : 'SimpleStrategy', 'replication_factor' : 1 };")
+        cursor.execute("CREATE COLUMNFAMILY " + ks1 + """.users (
                 KEY varchar PRIMARY KEY,
                 password varchar,
                 gender varchar,
@@ -1140,7 +1140,7 @@ class TestCQL(UpgradeTester):
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
             cursor.execute("TRUNCATE test")
-            cursor.execute("TRUNCATE ks1.users")
+            cursor.execute("TRUNCATE " + ks1 + ".users")
 
             for k in range(0, 5):
                 cursor.execute("INSERT INTO test (k, v) VALUES (%d, 0)" % k)
@@ -1152,7 +1152,7 @@ class TestCQL(UpgradeTester):
             assert_all(cursor, "SELECT k FROM test", [[k] for k in range(0, 5) if k != 2], ignore_order=True)
 
             # Example from #3505
-            cursor.execute("USE ks1")
+            cursor.execute("USE " + ks1)
 
             cursor.execute("INSERT INTO users (KEY, password) VALUES ('user1', 'ch@ngem3a')")
             cursor.execute("UPDATE users SET gender = 'm', birth_year = 1980 WHERE KEY = 'user1'")
@@ -1229,7 +1229,7 @@ class TestCQL(UpgradeTester):
             for i in range(0, rows):
                 assert_all(cursor, "SELECT v1, v2 FROM test1 WHERE k = %d" % i, [[x, x] for x in range(i * cpr + col1, (i + 1) * cpr)])
 
-            self.cluster.flush()
+            self.flush()
             time.sleep(0.2)
 
             for i in range(0, rows):
@@ -1257,12 +1257,12 @@ class TestCQL(UpgradeTester):
                 for c2 in range(0, 2):
                     cursor.execute("INSERT INTO test1 (k, c1, c2, v1) VALUES (0, %d, %d, '%s')" % (c1, c2, '%i%i' % (c1, c2)))
 
-            self.cluster.flush()
+            self.flush()
 
             cursor.execute("DELETE FROM test1 WHERE k = 0 AND c1 = 1")
 
-            self.cluster.flush()
-            self.cluster.compact()
+            self.flush()
+            self.cluster.nodetool('compact ' + self.keyspace)
 
             assert_all(cursor, "SELECT v1 FROM test1 WHERE k = 0", [['{}{}'.format(c1, c2)] for c1 in range(0, 4) for c2 in range(0, 2) if c1 != 1])
 
@@ -1459,12 +1459,12 @@ class TestCQL(UpgradeTester):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
             cursor.execute("TRUNCATE foo")
 
-            cursor.execute("UPDATE ks.foo SET L = [1, 3, 5] WHERE k = b017f48f-ae67-11e1-9096-005056c00008;")
-            cursor.execute("UPDATE ks.foo SET L = L + [7, 11, 13] WHERE k = b017f48f-ae67-11e1-9096-005056c00008;")
-            cursor.execute("UPDATE ks.foo SET S = {1, 3, 5} WHERE k = b017f48f-ae67-11e1-9096-005056c00008;")
-            cursor.execute("UPDATE ks.foo SET S = S + {7, 11, 13} WHERE k = b017f48f-ae67-11e1-9096-005056c00008;")
-            cursor.execute("UPDATE ks.foo SET M = {'foo': 1, 'bar' : 3} WHERE k = b017f48f-ae67-11e1-9096-005056c00008;")
-            cursor.execute("UPDATE ks.foo SET M = M + {'foobar' : 4} WHERE k = b017f48f-ae67-11e1-9096-005056c00008;")
+            cursor.execute("UPDATE " + self.keyspace + ".foo SET L = [1, 3, 5] WHERE k = b017f48f-ae67-11e1-9096-005056c00008;")
+            cursor.execute("UPDATE " + self.keyspace + ".foo SET L = L + [7, 11, 13] WHERE k = b017f48f-ae67-11e1-9096-005056c00008;")
+            cursor.execute("UPDATE " + self.keyspace + ".foo SET S = {1, 3, 5} WHERE k = b017f48f-ae67-11e1-9096-005056c00008;")
+            cursor.execute("UPDATE " + self.keyspace + ".foo SET S = S + {7, 11, 13} WHERE k = b017f48f-ae67-11e1-9096-005056c00008;")
+            cursor.execute("UPDATE " + self.keyspace + ".foo SET M = {'foo': 1, 'bar' : 3} WHERE k = b017f48f-ae67-11e1-9096-005056c00008;")
+            cursor.execute("UPDATE " + self.keyspace + ".foo SET M = M + {'foobar' : 4} WHERE k = b017f48f-ae67-11e1-9096-005056c00008;")
 
             assert_all(cursor, "SELECT L, M, S FROM foo WHERE k = b017f48f-ae67-11e1-9096-005056c00008", [[
                 [1, 3, 5, 7, 11, 13],
@@ -2787,7 +2787,7 @@ class TestCQL(UpgradeTester):
                                      cursor.prepare("INSERT INTO t1 (a, b) VALUES (?, ?)"),
                                      [(i, i) for i in range(100)])
         self.install_nodetool_legacy_parsing()
-        self.cluster.flush()
+        self.flush()
 
         def check_read_all(cursor):
             read_count = 0
@@ -2809,8 +2809,8 @@ class TestCQL(UpgradeTester):
 
         logger.debug("Querying upgraded node after running upgradesstables")
         node1 = self.cluster.nodelist()[0]
-        node1.nodetool("upgradesstables -a")
-        check_read_all(self.patient_exclusive_cql_connection(node1, keyspace="ks"))
+        node1.nodetool("upgradesstables -a " + self.keyspace)
+        check_read_all(self.patient_exclusive_cql_connection(node1, keyspace=self.keyspace))
 
     def test_clustering_indexing(self):
         cursor = self.prepare()
@@ -3404,9 +3404,9 @@ class TestCQL(UpgradeTester):
             cursor.execute("TRUNCATE test")
 
             cursor.execute("INSERT INTO test(k, s) VALUES (1, {1})")
-            self.cluster.flush()
+            self.flush()
             cursor.execute("INSERT INTO test(k, s) VALUES (1, {2})")
-            self.cluster.flush()
+            self.flush()
 
             assert_one(cursor, "SELECT * FROM test", [1, set([2])])
 
@@ -3708,21 +3708,21 @@ class TestCQL(UpgradeTester):
             pytest.skip('a read at ALL compares digests only with several replicas')
         cursor = self.prepare()
         node1 = self.cluster.nodelist()[0]
-        cursor.execute("CREATE KEYSPACE ks2 WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 2}")
+        cursor.execute("CREATE KEYSPACE " + self.keyspace + "2 WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 2}")
         tables = ('test', 'rewritten', 'written_after')
-        for keyspace in ('ks', 'ks2'):
+        for keyspace in (self.keyspace, self.keyspace + '2'):
             cursor.execute("CREATE TYPE {}.pair (a int, b int)".format(keyspace))
             for table in tables:
                 cursor.execute("CREATE TABLE {}.{} (k int PRIMARY KEY, v frozen<pair>)".format(keyspace, table))
-        # a key of ks2 whose replicas are node2 and node3
+        # a key of the second keyspace whose replicas are node2 and node3
         remote_key = next(k for k in range(1000)
-                          if '127.0.0.1' not in node1.nodetool('getendpoints ks2 test {}'.format(k))[0])
-        reads = [('ks', 0), ('ks2', remote_key)]
+                          if '127.0.0.1' not in node1.nodetool('getendpoints {}2 test {}'.format(self.keyspace, k))[0])
+        reads = [(self.keyspace, 0), (self.keyspace + '2', remote_key)]
         two_fields = struct.pack('>i', 4) + struct.pack('>i', 1) + struct.pack('>i', 4) + struct.pack('>i', 2)
         for keyspace, key in reads:
             for table in ('test', 'rewritten'):
                 cursor.execute(SimpleStatement("INSERT INTO {}.{} (k, v) VALUES ({}, {{a: 1, b: 2}})".format(keyspace, table, key), consistency_level=ConsistencyLevel.ALL))
-            self.cluster.flush()
+            self.flush(keyspace)
             cursor.execute("ALTER TYPE {}.pair ADD c int".format(keyspace))
             # a value with a and b only, as a client that doesn't know c writes it
             bound = BoundStatement(cursor.prepare("INSERT INTO {}.written_after (k, v) VALUES (?, ?)".format(keyspace)), consistency_level=ConsistencyLevel.ALL)
@@ -3780,13 +3780,13 @@ class TestCQL(UpgradeTester):
                     if split:
                         cursor.execute(SimpleStatement("UPDATE t USING TIMESTAMP {} SET a = 1, s = {{1}} WHERE k = {}".format(older, k), consistency_level=ConsistencyLevel.ALL))
                 cursor.execute(SimpleStatement("UPDATE t USING TIMESTAMP {} SET c = 0 WHERE k = -1".format(newer + 1), consistency_level=ConsistencyLevel.ALL))
-                self.cluster.flush()
+                self.flush()
                 for (using, split), k in zip(scenarios, keys):
                     if not split:
                         cursor.execute(SimpleStatement("UPDATE t USING TIMESTAMP {} SET a = 1, s = {{1}} WHERE k = {}".format(older, k), consistency_level=ConsistencyLevel.ALL))
                     cursor.execute(SimpleStatement("INSERT INTO t (k, c) VALUES ({}, 3) USING {}TIMESTAMP {}".format(k, using, newer), consistency_level=ConsistencyLevel.ALL))
                 if flushed:
-                    self.cluster.flush()
+                    self.flush()
                 for (using, split), k in zip(scenarios, keys):
                     result = cursor.execute(SimpleStatement("SELECT c FROM t WHERE k = {}".format(k), consistency_level=ConsistencyLevel.ALL), trace=True)
                     assert rows_to_list(result) == [[3]]
@@ -3808,8 +3808,8 @@ class TestCQL(UpgradeTester):
         if not self.is_dse_mode_path():
             pytest.skip('the DSE modes digest partitions as DSE does')
         cursor = self.prepare()
-        cursor.execute("CREATE KEYSPACE ks2 WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 2}")
-        for keyspace in ('ks', 'ks2'):
+        cursor.execute("CREATE KEYSPACE " + self.keyspace + "2 WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 2}")
+        for keyspace in (self.keyspace, self.keyspace + '2'):
             cursor.execute("CREATE TABLE {}.t (k int, c int, s int static, v int, PRIMARY KEY (k, c))".format(keyspace))
             cursor.execute("CREATE TABLE {}.purged (k int, c int, s int static, v int, PRIMARY KEY (k, c)) WITH gc_grace_seconds = 0".format(keyspace))
         # (writes, query, rows)
@@ -3835,8 +3835,8 @@ class TestCQL(UpgradeTester):
         if not self.is_dse_mode_path():
             pytest.skip('the DSE modes digest the columns a read selects as DSE does')
         cursor = self.prepare()
-        cursor.execute("CREATE KEYSPACE ks2 WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 2}")
-        for keyspace in ('ks', 'ks2'):
+        cursor.execute("CREATE KEYSPACE " + self.keyspace + "2 WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 2}")
+        for keyspace in (self.keyspace, self.keyspace + '2'):
             cursor.execute("CREATE TABLE {}.p (k int PRIMARY KEY, a int, b int)".format(keyspace))
             cursor.execute("CREATE TABLE {}.pc (k int, c int, a int, b int, PRIMARY KEY (k, c))".format(keyspace))
         # (writes, query, rows)
@@ -3857,8 +3857,8 @@ class TestCQL(UpgradeTester):
         if not self.is_dse_mode_path():
             pytest.skip('the DSE modes fetch static columns as DSE coordinators do')
         cursor = self.prepare()
-        cursor.execute("CREATE KEYSPACE ks2 WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 2}")
-        for keyspace in ('ks', 'ks2'):
+        cursor.execute("CREATE KEYSPACE " + self.keyspace + "2 WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 2}")
+        for keyspace in (self.keyspace, self.keyspace + '2'):
             cursor.execute("CREATE TABLE {}.t (k int, c int, s int static, v int, PRIMARY KEY (k, c))".format(keyspace))
         static = "INSERT INTO {ks}.t (k, s) VALUES ({k}, 1)"
         row = "INSERT INTO {ks}.t (k, c, v) VALUES ({k}, 1, 1)"
@@ -3872,8 +3872,8 @@ class TestCQL(UpgradeTester):
 
     def _read_at_all_through_each_node(self, cursor, cases):
         """
-        Writes each case's (writes, query, rows) partition, in ks and in ks2 with a key whose replicas don't include the
-        coordinator, then reads it at ALL from memtables and from sstables: through the first node before the upgrade,
+        Writes each case's (writes, query, rows) partition, in both keyspaces, in the second with a key whose replicas don't
+        include the coordinator, then reads it at ALL from memtables and from sstables: through the first node before the upgrade,
         then through the upgraded node and through a node on the old version. Asserts the rows and returns the reads
         that saw a digest mismatch.
         """
@@ -3884,21 +3884,21 @@ class TestCQL(UpgradeTester):
             while True:
                 k = next(counter)
                 replicas = [h.address for h in session.cluster.metadata.get_replicas(keyspace, struct.pack('>i', k))]
-                if keyspace == 'ks' or coordinator.address() not in replicas:
+                if keyspace == self.keyspace or coordinator.address() not in replicas:
                     return k
 
         def check(session, coordinator):
             mismatches = []
             for flushed in (False, True):
                 reads = []
-                for keyspace in ('ks', 'ks2'):
+                for keyspace in (self.keyspace, self.keyspace + '2'):
                     for writes, query, rows in cases:
                         k, k2 = next_key(session, keyspace, coordinator), next_key(session, keyspace, coordinator)
                         for write in writes:
                             session.execute(SimpleStatement(write.format(ks=keyspace, k=k), consistency_level=ConsistencyLevel.ALL))
                         reads.append((query.format(ks=keyspace, k=k, k2=k2), rows))
                 if flushed:
-                    self.cluster.flush()
+                    self.flush(self.keyspace, self.keyspace + '2')
                 # tombstones of gc_grace_seconds = 0 become purgeable
                 time.sleep(2)
                 for query, rows in reads:
@@ -3945,12 +3945,12 @@ class TestCQL(UpgradeTester):
             cursor.execute("TRUNCATE test")
 
             cursor.execute("INSERT INTO test (k, v) VALUES (0, 0)")
-            self.cluster.flush()
+            self.flush()
             assert_one(cursor, "SELECT v FROM test WHERE k=0 AND v IN (1, 0)", [0])
             assert_one(cursor, "SELECT v FROM test WHERE v IN (1, 0) ALLOW FILTERING", [0])
 
             cursor.execute("INSERT INTO test2 (k, v) VALUES (0, 0)")
-            self.cluster.flush()
+            self.flush()
             assert_one(cursor, "SELECT v FROM test2 WHERE k=0 AND v IN (1, 0)", [0])
             assert_one(cursor, "SELECT v FROM test2 WHERE v IN (1, 0) ALLOW FILTERING", [0])
 
@@ -5472,10 +5472,10 @@ class TestCQL(UpgradeTester):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
             cursor.execute("TRUNCATE invalid_string_literals")
 
-            assert_invalid(cursor, "insert into ks.invalid_string_literals (k, a) VALUES (0, '\u038E\u0394\u03B4\u03E0')")
+            assert_invalid(cursor, "insert into invalid_string_literals (k, a) VALUES (0, '\u038E\u0394\u03B4\u03E0')")
             # since the protocol requires strings to be valid UTF-8, the error response to this is a ProtocolError
             try:
-                cursor.execute("insert into ks.invalid_string_literals (k, b) VALUES (0, '\xc2\x01')")
+                cursor.execute("insert into invalid_string_literals (k, b) VALUES (0, '\xc2\x01')")
                 pytest.fail(reason="Expected error")
             except ProtocolException as e:
                 assert "Cannot decode string as UTF8" in str(e)
@@ -5673,21 +5673,22 @@ class TestCQL(UpgradeTester):
         @jira_ticket CASSANDRA-8558
         """
         cursor = self.prepare()
+        space1 = self.keyspace + '1'
         node1 = self.cluster.nodelist()[0]
 
-        cursor.execute("CREATE  KEYSPACE space1 WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}")
-        cursor.execute("CREATE  TABLE space1.table1(a int, b int, c text,primary key(a,b))")
+        cursor.execute("CREATE  KEYSPACE " + space1 + " WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}")
+        cursor.execute("CREATE  TABLE {}.table1(a int, b int, c text,primary key(a,b))".format(space1))
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            cursor.execute("TRUNCATE space1.table1")
+            cursor.execute("TRUNCATE {}.table1".format(space1))
 
-            cursor.execute("INSERT INTO space1.table1(a,b,c) VALUES(1,1,'1')")
-            node1.nodetool('flush')
-            cursor.execute("DELETE FROM space1.table1 where a=1 and b=1")
-            node1.nodetool('flush')
+            cursor.execute("INSERT INTO {}.table1(a,b,c) VALUES(1,1,'1')".format(space1))
+            node1.nodetool('flush ' + space1)
+            cursor.execute("DELETE FROM {}.table1 where a=1 and b=1".format(space1))
+            node1.nodetool('flush ' + space1)
 
-            assert_none(cursor, "select * from space1.table1 where a=1 and b=1")
+            assert_none(cursor, "select * from {}.table1 where a=1 and b=1".format(space1))
 
     @pytest.mark.skip("https://issues.apache.org/jira/browse/CASSANDRA-14961")
     def test_secondary_index_query(self):
@@ -5715,10 +5716,10 @@ class TestCQL(UpgradeTester):
         # wait for the index to be fully built
         check_for_index_sessions = tuple(self.patient_exclusive_cql_connection(node) for node in self.cluster.nodelist())
         index_query = (
-            """SELECT * FROM system_schema.indexes WHERE keyspace_name = 'ks' AND table_name = 'test' AND index_name = 'testindex'"""
+            """SELECT * FROM system_schema.indexes WHERE keyspace_name = '{}' AND table_name = 'test' AND index_name = 'testindex'"""
             if self.node_version_above('3.0') else
-            """SELECT * FROM system."IndexInfo" WHERE table_name = 'ks' AND index_name = 'test.testindex'"""
-        )
+            """SELECT * FROM system."IndexInfo" WHERE table_name = '{}' AND index_name = 'test.testindex'"""
+        ).format(self.keyspace)
         start = time.time()
         while True:
             results = [list(session.execute(index_query)) for session in check_for_index_sessions]
@@ -5744,7 +5745,7 @@ class TestCQL(UpgradeTester):
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
-            assert_all(cursor, "SELECT k FROM ks.test WHERE v = 0", [[0]])
+            assert_all(cursor, "SELECT k FROM test WHERE v = 0", [[0]])
 
     def test_tracing_prevents_startup_after_upgrading(self):
         """
@@ -5753,20 +5754,21 @@ class TestCQL(UpgradeTester):
         @jira_ticket CASSANDRA-10652
         """
         cursor = self.prepare()
+        foo = self.keyspace + '1'
 
-        cursor.execute("CREATE KEYSPACE foo WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}")
-        cursor.execute("CREATE TABLE foo.bar (k int PRIMARY KEY, v int)")
+        cursor.execute("CREATE KEYSPACE " + foo + " WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}")
+        cursor.execute("CREATE TABLE {}.bar (k int PRIMARY KEY, v int)".format(foo))
 
         for is_upgraded, cursor in self.do_upgrade(cursor):
             logger.debug("Querying {} node".format("upgraded" if is_upgraded else "old"))
 
-            future = cursor.execute_async("INSERT INTO foo.bar(k, v) VALUES (0, 0)", trace=True)
+            future = cursor.execute_async("INSERT INTO {}.bar(k, v) VALUES (0, 0)".format(foo), trace=True)
             future.result()
             future.get_query_trace(max_wait=120)
 
-            self.cluster.flush()
+            self.flush(foo, 'system_traces')
 
-            assert_one(cursor, "SELECT * FROM foo.bar", [0, 0])
+            assert_one(cursor, "SELECT * FROM {}.bar".format(foo), [0, 0])
 
     @since('3.0')
     def test_materialized_view_simple(self):

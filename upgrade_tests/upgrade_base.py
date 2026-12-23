@@ -33,6 +33,8 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
     versions above 3.0, this will test the upgrade path from 3.0 to HEAD.
     """
     NODES, RF, __test__, CL, UPGRADE_PATH = 2, 1, False, None, None
+    # the keyspace prepare() creates; a test that needs another one adds a suffix to its name
+    keyspace = 'ks'
 
     @pytest.fixture(autouse=True)
     def fixture_add_additional_log_patterns(self, fixture_dtest_setup):
@@ -174,7 +176,7 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
         else:
             session = self.patient_cql_connection(node1, protocol_version=self.protocol_version, **kwargs)
         if create_keyspace:
-            create_ks(session, 'ks', rf)
+            create_ks(session, self.keyspace, rf)
 
         return session
 
@@ -198,7 +200,7 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
             session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version, consistency_level=self.CL, **kwargs)
         else:
             session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version, **kwargs)
-        session.set_keyspace('ks')
+        session.set_keyspace(self.keyspace)
 
         if return_nodes:
             sessions_and_meta.append((True, session, node1))
@@ -210,7 +212,7 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
             session = self.patient_exclusive_cql_connection(node2, protocol_version=self.protocol_version, consistency_level=self.CL, **kwargs)
         else:
             session = self.patient_exclusive_cql_connection(node2, protocol_version=self.protocol_version, **kwargs)
-        session.set_keyspace('ks')
+        session.set_keyspace(self.keyspace)
 
         if return_nodes:
             sessions_and_meta.append((False, session, node2))
@@ -225,6 +227,13 @@ class UpgradeTester(Tester, metaclass=ABCMeta):
         for s in sessions_and_meta:
             time.sleep(5)
             yield s
+
+    def flush(self, *keyspaces):
+        """
+        Flushes the keyspaces, by default the test's, on every node.
+        """
+        for keyspace in keyspaces or (self.keyspace,):
+            self.cluster.nodetool('flush ' + keyspace)
 
     def upgrade_node(self, node, use_thrift=False, extra_config_options=None, start=True):
         """
