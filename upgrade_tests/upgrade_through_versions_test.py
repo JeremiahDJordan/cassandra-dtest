@@ -17,16 +17,17 @@ from multiprocessing.connection import wait
 from queue import Empty, Full
 
 from cassandra import ConsistencyLevel, WriteTimeout, DriverException, OperationTimedOut, Unavailable
+from cassandra.concurrent import execute_concurrent
 from cassandra.query import SimpleStatement
 
 from dtest import Tester, needs_cms_initialize
 from tools.misc import generate_ssl_stores, new_node
 from . import upgrade_manifest
-from .dse_procedure import (DSE_JVM_OPTIONS, DSE_START_SCHEMA_READ_ERRORS, dse_snitch_location,
+from .dse_procedure import (DSE_JVM_OPTIONS, DSE_START_SCHEMA_READ_ERRORS, drain_and_stop, dse_snitch_location,
                             dse_to_cc4_ignore_log_patterns, repair_after_upgrade, restart_in_mode, restore_environment,
                             rolling_table_options, set_dse_internode_ssl, set_dse_location, set_dse_options, set_jvm_options,
-                            stop_dse_nodes_for_upgrade, use_dse_51_jdk, wait_for_dse_6_hints_files_gone,
-                            wait_for_one_schema_version)
+                            start_new_cluster, start_nodes, stop_cluster, stop_dse_nodes_for_upgrade, use_dse_51_jdk,
+                            wait_for_dse_6_hints_files_gone, wait_for_one_schema_version)
 from .upgrade_manifest import (build_upgrade_pairs, jdk_compatible_steps,
                                current_4_0_x, current_4_1_x, current_5_0_x,
                                indev_trunk,
@@ -541,7 +542,7 @@ class TestUpgrade(Tester):
             cluster.populate(3)
             if self.is_dse_mode_path():
                 set_jvm_options(cluster.nodelist(), *DSE_JVM_OPTIONS)
-            [node.start(use_jna=True, wait_for_binary_proto=True) for node in cluster.nodelist()]
+            start_new_cluster(cluster)
         else:
             logger.debug("Skipping cluster creation (should already be built)")
 
@@ -620,7 +621,7 @@ class TestUpgrade(Tester):
             logger.debug('All nodes successfully upgraded to %s' % version_meta.version)
             self._log_current_ver(version_meta)
 
-        cluster.stop()
+        stop_cluster(cluster)
 
     def _enable_internode_ssl(self):
         logger.debug("***using internode ssl***")
@@ -660,11 +661,8 @@ class TestUpgrade(Tester):
             logger.debug('Shutting down nodes: ' + ', '.join(node.name for node in nodes))
             stop_dse_nodes_for_upgrade(nodes, dse_mode=self.is_dse_mode_path(), wait_other_notice=False)
         else:
-            for node in nodes:
-                logger.debug('Shutting down node: ' + node.name)
-                node.drain()
-                node.watch_log_for("DRAINED")
-                node.stop(wait_other_notice=False)
+            logger.debug('Shutting down nodes: ' + ', '.join(node.name for node in nodes))
+            drain_and_stop(nodes, wait_other_notice=False)
 
         self.reinit_cluster_for_family(version_meta)
         for node in nodes:
@@ -698,11 +696,12 @@ class TestUpgrade(Tester):
             logger.debug('Starting %s on new version (%s)' % (node.name, version_meta.version))
             # Setup log4j / logback again (necessary moving from 2.0 -> 2.1):
             node.set_log_level("INFO")
-            jvm_args = ['-Dcassandra.disable_max_protocol_auto_override=true']  # prevent protocol capping in mixed version clusters
-            if not (partial and is_converged_core_6_0(version_meta)):
-                # gossip to construct initial ClusterMetadata will fail on the first node as everything is down
-                jvm_args.append('-Dcassandra.shadow_round_timeout_millis=100')
-            node.start(wait_other_notice=400, wait_for_binary_proto=True, jvm_args=jvm_args)
+        jvm_args = ['-Dcassandra.disable_max_protocol_auto_override=true']  # prevent protocol capping in mixed version clusters
+        if not (partial and is_converged_core_6_0(version_meta)):
+            # gossip to construct initial ClusterMetadata will fail on the first node as everything is down
+            jvm_args.append('-Dcassandra.shadow_round_timeout_millis=100')
+        start_nodes(nodes, jvm_args=jvm_args)
+        for node in nodes:
             node.nodetool('upgradesstables -a')
 
     def _set_upgrade_options(self, node_or_cluster, version_meta):
@@ -902,20 +901,19 @@ class TestUpgrade(Tester):
         for i in range(10):
             self.expected_counts[uuid.uuid4()] = defaultdict(int)
 
+        keys = [(random.choice(list(self.expected_counts.keys())), random.randint(1, 10)) for i in range(opcount)]
+        queries = ((SimpleStatement(update_counter_query.format(key1=key1, key2=key2), consistency_level=ConsistencyLevel.ALL), None)
+                   for key1, key2 in keys)
+
         fail_count = 0
 
-        for i in range(opcount):
-            key1 = random.choice(list(self.expected_counts.keys()))
-            key2 = random.randint(1, 10)
-            try:
-                query = SimpleStatement(update_counter_query.format(key1=key1, key2=key2), consistency_level=ConsistencyLevel.ALL)
-                session.execute(query)
-            except WriteTimeout:
+        for (key1, key2), (success, result) in zip(keys, execute_concurrent(session, queries, concurrency=50, raise_on_first_error=False)):
+            if success:
+                self.expected_counts[key1][key2] += 1
+            elif isinstance(result, WriteTimeout):
                 fail_count += 1
             else:
-                self.expected_counts[key1][key2] += 1
-            if fail_count > 100:
-                break
+                raise result
 
         assert fail_count < 100, "Too many counter increment failures"
 
@@ -1020,7 +1018,7 @@ class BootstrapMixin(object):
         cluster.populate([2, 2])
         if self.is_dse_mode_path():
             set_jvm_options(cluster.nodelist(), *DSE_JVM_OPTIONS)
-        [node.start(use_jna=True, wait_for_binary_proto=True) for node in self.cluster.nodelist()]
+        start_new_cluster(self.cluster)
         self._multidc_schema_create()
         self.upgrade_scenario(populate=False, create_schema=False, after_upgrade_call=(self._bootstrap_new_node_multidc,))
 
@@ -1065,7 +1063,7 @@ class MultiDcInternodeSslMixin(object):
         self.cluster.populate([2, 2])
         if self.is_dse_mode_path():
             set_jvm_options(self.cluster.nodelist(), *DSE_JVM_OPTIONS)
-        [node.start(use_jna=True, wait_for_binary_proto=True) for node in self.cluster.nodelist()]
+        start_new_cluster(self.cluster)
         self.upgrade_scenario(populate=False, rolling=True, internode_ssl=True)
 
 

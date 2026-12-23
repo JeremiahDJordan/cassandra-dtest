@@ -89,18 +89,69 @@ def _node_files(node, *patterns):
     return [f for p in patterns for f in glob.glob(os.path.join(node.get_path(), p), recursive=True) if os.path.isfile(f)]
 
 
-def _drain_and_stop(node, stop_args, kept_hints):
+def drain_and_stop(nodes, **stop_args):
     """
-    Drains and stops the node, and checks that it left no hints files but those for the host ids of `kept_hints`, unless
-    it is None.
+    Drains the nodes, at the same time if there are several, then stops them one after the other.
     """
-    mark = node.mark_log()
-    node.drain()
-    node.watch_log_for('DRAINED', from_mark=mark)
-    node.stop(**stop_args)
-    if kept_hints is not None:
-        hints = [f for f in _node_files(node, 'hints/*.hints') if os.path.basename(f)[:36] not in kept_hints]
-        assert not hints, 'hints left on {} after the drain: {}'.format(node.name, hints)
+    marks = [node.mark_log() for node in nodes]
+    nodes[0].cluster.nodetool_together('drain', nodes)
+    for node, mark in zip(nodes, marks):
+        node.watch_log_for('DRAINED', from_mark=mark)
+    for node in nodes:
+        node.stop(**stop_args)
+
+
+def start_nodes(nodes, jvm_args=(), timeout=400, **start_args):
+    """
+    Starts the nodes, at the same time if they are all the nodes of their cluster, and waits until they see each other
+    and take client requests.
+    """
+    if len(nodes) == 1 or len(nodes) < len(nodes[0].cluster.nodelist()):
+        for node in nodes:
+            node.start(wait_other_notice=timeout, wait_for_binary_proto=True, jvm_args=list(jvm_args), **start_args)
+        return
+    # ccm's Cluster.start starts nodes it generated no tokens for one at a time, which these have from an earlier start
+    for node in nodes:
+        node.start(wait_other_notice=False, wait_for_binary_proto=False, jvm_args=list(jvm_args), **start_args)
+    for node in nodes:
+        node.wait_for_binary_interface(from_mark=node.mark, timeout=timeout)
+        node.watch_log_for_alive([peer for peer in nodes if peer is not node], from_mark=node.mark, timeout=timeout)
+
+
+def start_new_cluster(cluster):
+    """
+    Starts the nodes of a new cluster: a DSE cluster's one at a time, without the waits for a ring that holds nothing
+    yet, which take a DSE node most of its start.
+    """
+    if not isinstance(cluster, DseCluster):
+        cluster.start(wait_for_binary_proto=True)
+        return
+    for node in cluster.nodelist():
+        node.start(use_jna=True, wait_for_binary_proto=True,
+                   jvm_args=['-Dcassandra.skip_wait_for_gossip_to_settle=0', '-Dcassandra.ring_delay_ms=2000'])
+
+
+def stop_cluster(cluster, timeout=120):
+    """
+    Stops the nodes of the cluster at the same time, each cleanly.
+    """
+    cluster.stop(wait=False)
+    deadline = time.time() + timeout
+    while any(node.is_running() for node in cluster.nodelist()):
+        assert time.time() < deadline, 'nodes still running {} s after they were stopped'.format(timeout)
+        time.sleep(0.1)
+
+
+def _drain_and_stop(nodes, stop_args, kept_hints):
+    """
+    Drains and stops the nodes, and checks that each left no hints files but those for the host ids `kept_hints` has for
+    its name, unless `kept_hints` has none for it.
+    """
+    drain_and_stop(nodes, **stop_args)
+    for node in nodes:
+        if node.name in kept_hints:
+            hints = [f for f in _node_files(node, 'hints/*.hints') if os.path.basename(f)[:36] not in kept_hints[node.name]]
+            assert not hints, 'hints left on {} after the drain: {}'.format(node.name, hints)
 
 
 def _host_ids(node):
@@ -132,9 +183,9 @@ def stop_dse_nodes_for_upgrade(nodes, dse_mode, **stop_args):
             wait_for_dse_hints_delivered(node, undeliverable=upgraded)
         else:
             wait_for_dse_hints_delivered(node)
-    for node in nodes:
-        _drain_and_stop(node, stop_args, kept_hints=kept_hints.get(node.name))
-        if not dse_mode:
+    _drain_and_stop(nodes, stop_args, kept_hints)
+    if not dse_mode:
+        for node in nodes:
             moved = os.path.join(node.get_path(), 'dse-commitlogs')
             os.makedirs(moved, exist_ok=True)
             for segment in _node_files(node, 'commitlogs/*'):
@@ -194,14 +245,11 @@ def restart_in_mode(nodes, mode, dse_mode):
     the drain, and the switch to UPGRADING checks that a node left no transaction log, deletes its DSE upgrade marker and
     turns off streams of entire sstables, which nodes still in the mode refuse, until the switch to NONE.
     """
-    for node in nodes:
-        if dse_mode:
+    if dse_mode:
+        for node in nodes:
             node.nodetool('disablebinary')
-            time.sleep(CLIENTS_STOPPED_WAIT)
-            _drain_and_stop(node, {'wait_other_notice': False}, kept_hints=None)
-        else:
-            node.drain()
-            node.stop(wait_other_notice=False)
+        time.sleep(CLIENTS_STOPPED_WAIT)
+    drain_and_stop(nodes, wait_other_notice=False)
     for node in nodes:
         if dse_mode and mode == 'UPGRADING':
             assert_no_transaction_logs(node)
@@ -211,7 +259,7 @@ def restart_in_mode(nodes, mode, dse_mode):
             node.set_configuration_options({'stream_entire_sstables': None}, delete_empty=True)
         logger.debug('Starting %s in storage_compatibility_mode %s' % (node.name, mode))
         node.set_configuration_options({'storage_compatibility_mode': mode})
-        node.start(wait_other_notice=400, wait_for_binary_proto=True)
+    start_nodes(nodes)
 
 
 def wait_for_dse_6_hints_files_gone(nodes):
@@ -266,7 +314,7 @@ def restart_after_last_rollback(cluster, rolled_back):
         node.nodetool('disablebinary')
         time.sleep(CLIENTS_STOPPED_WAIT)
         # the other DSE nodes don't log a drained node as DOWN
-        _drain_and_stop(node, {'wait_other_notice': False}, kept_hints=None)
+        drain_and_stop([node], wait_other_notice=False)
         node.start(wait_other_notice=True, wait_for_binary_proto=True)
     for node in nodes:
         _wait_for_dse_handshakes(node, [peer for peer in nodes if peer is not node], since)
@@ -325,8 +373,8 @@ def stop_nodes_for_rollback_to_dse(nodes, family, **stop_args):
                 dse_hosts[node.name].append(host_id)
             elif address in peers:
                 wait_for_hints_files_gone(node, host_id + '-*')
+    _drain_and_stop(nodes, stop_args, dse_hosts)
     for node in nodes:
-        _drain_and_stop(node, stop_args, kept_hints=dse_hosts[node.name])
         prepare_files_for_rollback_to_dse(node, family)
 
 

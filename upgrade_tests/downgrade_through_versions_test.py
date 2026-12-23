@@ -15,6 +15,7 @@ from multiprocessing import Event, Process, Queue
 
 from cassandra import ConsistencyLevel, InvalidRequest, Unauthorized, WriteFailure, WriteTimeout
 from cassandra.cluster import EXEC_PROFILE_GRAPH_DEFAULT, EXEC_PROFILE_GRAPH_SYSTEM_DEFAULT, Cluster, GraphExecutionProfile
+from cassandra.concurrent import execute_concurrent
 from cassandra.graph import GraphOptions
 from cassandra.policies import FallthroughRetryPolicy, WhiteListRoundRobinPolicy
 from cassandra.query import BatchStatement, BatchType, SimpleStatement
@@ -25,9 +26,10 @@ from tools.assertions import assert_all, assert_none, assert_not_running, assert
 from tools.misc import generate_ssl_stores
 from .dse_procedure import (DSE_6_9_STALE_VERSION_HINT_ERROR, DSE_JVM_OPTIONS, DSE_START_SCHEMA_READ_ERRORS,
                             GOSSIPING_PROPERTY_FILE_SNITCH,
-                            assert_no_transaction_logs, dse_snitch_location, prepare_files_for_rollback_to_dse, repair_after_upgrade,
+                            assert_no_transaction_logs, drain_and_stop, dse_snitch_location, prepare_files_for_rollback_to_dse, repair_after_upgrade,
                             restart_after_last_rollback, restart_in_mode, rolling_table_options, set_auth_classes, set_dse_internode_ssl,
-                            set_dse_location, set_dse_options, set_jvm_options, stop_dse_nodes_for_upgrade,
+                            set_dse_location, set_dse_options, set_jvm_options, start_new_cluster, start_nodes, stop_cluster,
+                            stop_dse_nodes_for_upgrade,
                             stop_nodes_for_rollback_to_dse, wait_for_dse_hints_delivered, wait_for_dse_6_hints_files_gone,
                             restore_environment, use_dse_51_jdk, wait_for_hints_delivered, wait_for_hints_files_gone)
 from .upgrade_manifest import (build_downgrade_pairs,
@@ -236,7 +238,7 @@ class TestDowngrade(Tester):
         if self.is_dse_mode_path():
             set_jvm_options(cluster.nodelist(), *DSE_JVM_OPTIONS)
 
-        [node.start(use_jna=True, wait_for_binary_proto=True) for node in cluster.nodelist()]
+        start_new_cluster(cluster)
 
         for i, node in enumerate(cluster.nodelist(), 1):
             setattr(self, 'node' + str(i), node)
@@ -299,7 +301,7 @@ class TestDowngrade(Tester):
             self._write_values()
             self._check_values()
 
-        cluster.stop()
+        stop_cluster(cluster)
 
     def downgrade_to_version(self, version_meta, partial=False, nodes=None, internode_ssl=False, killed=False, start_args=None):
         """
@@ -331,10 +333,8 @@ class TestDowngrade(Tester):
             for node in nodes:
                 logger.debug('Flushing node: ' + node.name)
                 node.nodetool('flush')
-                logger.debug('Shutting down node: ' + node.name)
-                node.drain()
-                node.watch_log_for("DRAINED")
-                node.stop(wait_other_notice=False)
+            logger.debug('Shutting down nodes: ' + ', '.join(node.name for node in nodes))
+            drain_and_stop(nodes, wait_other_notice=False)
 
         self.reinit_cluster_for_family(version_meta)
         for node in nodes:
@@ -359,8 +359,7 @@ class TestDowngrade(Tester):
         for node in nodes:
             logger.debug('Starting %s on new version (%s)' % (node.name, version_meta.version))
             node.set_log_level("INFO")
-            node.start(wait_other_notice=400, wait_for_binary_proto=True,
-                       jvm_args=['-Dcassandra.disable_max_protocol_auto_override=true'], **(start_args or {}))
+        start_nodes(nodes, jvm_args=['-Dcassandra.disable_max_protocol_auto_override=true'], **(start_args or {}))
 
     def upgrade_to_starting_version(self, internode_ssl=False, nodes=None, killed=False, start=True):
         """
@@ -536,20 +535,19 @@ class TestDowngrade(Tester):
         for i in range(10):
             self.expected_counts[uuid.uuid4()] = defaultdict(int)
 
+        keys = [(random.choice(list(self.expected_counts.keys())), random.randint(1, 10)) for i in range(opcount)]
+        queries = ((SimpleStatement(update_counter_query.format(key1=key1, key2=key2), consistency_level=ConsistencyLevel.ALL), None)
+                   for key1, key2 in keys)
+
         fail_count = 0
 
-        for i in range(opcount):
-            key1 = random.choice(list(self.expected_counts.keys()))
-            key2 = random.randint(1, 10)
-            try:
-                query = SimpleStatement(update_counter_query.format(key1=key1, key2=key2), consistency_level=ConsistencyLevel.ALL)
-                session.execute(query)
-            except WriteTimeout:
+        for (key1, key2), (success, result) in zip(keys, execute_concurrent(session, queries, concurrency=50, raise_on_first_error=False)):
+            if success:
+                self.expected_counts[key1][key2] += 1
+            elif isinstance(result, WriteTimeout):
                 fail_count += 1
             else:
-                self.expected_counts[key1][key2] += 1
-            if fail_count > 100:
-                break
+                raise result
 
         assert fail_count < 100, "Too many counter increment failures"
 
@@ -1076,7 +1074,7 @@ class DseRollbackMixin(object):
         cluster = self.cluster
         cluster.populate(3)
         set_jvm_options(cluster.nodelist(), *DSE_JVM_OPTIONS)
-        [node.start(use_jna=True, wait_for_binary_proto=True) for node in cluster.nodelist()]
+        start_new_cluster(cluster)
         self.dse_location = dse_snitch_location(cluster, cluster.nodelist()[0])
         return cluster.nodelist()
 
@@ -1262,6 +1260,7 @@ class DseRollbackMixin(object):
         """
         self.prepare()
         target_meta = self.test_version_metas[1]
+        self.cluster.set_configuration_options({'commitlog_sync_period_in_ms': 1000})
         node1, node2, node3 = self._start_dse_nodes()
 
         session = self.patient_cql_connection(node1, protocol_version=self.protocol_version)
@@ -1280,15 +1279,15 @@ class DseRollbackMixin(object):
         for table in ('ks.truncated', 'ks.kept'):
             session.execute(SimpleStatement("INSERT INTO {} (k, v) VALUES (10, 10)".format(table), consistency_level=ConsistencyLevel.ALL))
         session.cluster.shutdown()
-        # the periodic commit log sync runs every 10 seconds
-        time.sleep(15)
+        # the periodic commit log sync runs every second
+        time.sleep(3)
         node1.stop(gently=False)
         # ks.kept wasn't flushed, so its rows, and the segment with the writes from before the truncation, stay
         flushed = glob.glob(os.path.join(node1.get_path(), 'data*', 'ks', 'kept-*', '*-Data.db'))
         assert not flushed, 'ks.kept flushed on node1: {}'.format(flushed)
 
-        node2.stop(wait_other_notice=True)
-        node3.stop(wait_other_notice=True)
+        node2.stop(gently=False)
+        node3.stop(gently=False)
         self.downgrade_to_version(target_meta, partial=True, nodes=(node1,), killed=True)
         session = self.patient_exclusive_cql_connection(node1, protocol_version=self.protocol_version)
         assert_one(session, "SELECT k, v FROM ks.truncated", [10, 10], cl=ConsistencyLevel.ONE)
