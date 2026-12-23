@@ -20,6 +20,7 @@ from flaky import flaky
 from cassandra import ConsistencyLevel, OperationTimedOut
 from cassandra.auth import PlainTextAuthProvider
 from cassandra.cluster import ExecutionProfile
+from cassandra.connection import ConnectionException
 from cassandra.policies import RetryPolicy, RoundRobinPolicy
 from ccmlib.common import get_version_from_build
 from ccmlib.node import ToolError, TimeoutError
@@ -408,7 +409,12 @@ def create_ks(session, name, rf):
     session.cluster.control_connection.wait_for_schema_agreement(wait_time=120)
     #Also validates it was indeed created even though we ignored OperationTimedOut
     #Might happen some of the time because CircleCI disk IO is unreliable and hangs randomly
-    session.execute('USE {}'.format(name))
+    # A node can acknowledge the change before its own schema version changes, and the driver then sees agreement on the old
+    # one. USE sets the keyspace of the connections to every node, but the driver reports only the error of the last one
+    pools = session.get_pool_state().items()
+    for host in [host for host, state in pools if state['open_count'] and not state['shutdown']] or [None]:
+        retry_till_success(session.execute, query='USE {}'.format(name), host=host, timeout=30,
+                           bypassed_exception=(cassandra.InvalidRequest, ConnectionException))
 
 
 def get_auth_provider(user, password):
