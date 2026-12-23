@@ -143,13 +143,16 @@ class BaseReplaceAddressTest(Tester):
             query = SimpleStatement('select * from {}'.format(table), consistency_level=cl)
             session.execute(query)
 
-    def _insert_data(self, n='1k', rf=3, whitelist=False):
-        logger.debug("Inserting {} entries with rf={} with stress...".format(n, rf))
-        self.query_node.stress(['write', 'n={}'.format(n), 'no-warmup', '-schema', 'replication(factor={})'.format(rf),
-                                '-rate', 'threads=10'],
+    def _insert_data(self, n='1k', rf=3, whitelist=False, cl='ALL'):
+        """
+        Writes with stress. At ALL, or at QUORUM while one of three replicas is replaced, stress returns once every live
+        replica has the writes, a replacement node that gets them too.
+        """
+        logger.debug("Inserting {} entries with rf={} and cl={} with stress...".format(n, rf, cl))
+        self.query_node.stress(['write', 'n={}'.format(n), 'no-warmup', 'cl={}'.format(cl),
+                                '-schema', 'replication(factor={})'.format(rf), '-rate', 'threads=10'],
                                whitelist=whitelist)
         self.cluster.flush()
-        time.sleep(20)
 
     def _fetch_initial_data(self, table='keyspace1.standard1', cl=ConsistencyLevel.THREE, limit=10000):
         logger.debug("Fetching initial data from {} on {} with CL={} and LIMIT={}".format(table, self.query_node.name, cl, limit))
@@ -259,7 +262,7 @@ class BaseReplaceAddressTest(Tester):
         self._do_replace(same_address=same_address, extra_jvm_args=["-Dcassandra.write_survey=true"])
 
         # Insert additional keys on query node
-        self._insert_data(n='2k', whitelist=True)
+        self._insert_data(n='2k', whitelist=True, cl='QUORUM')
 
         # If not same address or mixed versions, query node should forward writes to replacement node
         # so we update initial data to reflect additional keys inserted during replace
@@ -692,11 +695,7 @@ class TestReplaceAddress(BaseReplaceAddressTest):
             stress_config.write(yaml_config)
             stress_config.flush()
             self.query_node.stress(['user', 'profile=' + stress_config.name, 'n=10k', 'no-warmup',
-                                    'ops(insert=1)', '-rate', 'threads=5'])
-            # need to sleep for a bit to try and let things catch up as we frequently do a lot of
-            # GC after the stress invocation above causing the next step of the test to timeout.
-            # and then flush to make sure we really are fully caught up
-            time.sleep(30)
+                                    'cl=ALL', 'ops(insert=1)', '-rate', 'threads=5'])
 
         # Save initial data
         table_name = 'keyspace1.users'
