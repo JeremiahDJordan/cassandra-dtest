@@ -434,6 +434,9 @@ class TestUpgrade(Tester):
             r'Invalid memtable configuration.*in schema\. Falling back to default',
             # CC4->CC5 upgrade: gossip shutdown message deserialization mismatch during rolling upgrade
             r'unexpected exception caught while deserializing a message.*GossipShutdown',
+            # a statement without a keyspace name is saved with and without the session's keyspace; a restarted node
+            # drops the copy without it and loads the other
+            r'Prepared statement recreation error, removing statement: [0-9a-f]{32} .* null, error details',
         )
         fixture_dtest_setup.ignore_log_patterns = dse_to_cc4_ignore_log_patterns(self.test_version_metas)
         if any(meta.family in DSE_FAMILIES for meta in self.test_version_metas or ()):
