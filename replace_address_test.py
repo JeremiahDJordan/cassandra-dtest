@@ -166,10 +166,14 @@ class BaseReplaceAddressTest(Tester):
 
         # query should work again
         logger.debug("Stopping old nodes")
-        for node in self.cluster.nodelist():
-            if node.is_running() and node != self.replacement_node:
-                logger.debug("Stopping {}".format(node.name))
-                node.stop(gently=False, wait_other_notice=True)
+        old_nodes = [node for node in self.cluster.nodelist() if node.is_running() and node != self.replacement_node]
+        # the replacement node logs a node as down only once it has seen it up
+        self.replacement_node.watch_log_for_alive(old_nodes, from_mark=self.replacement_node.mark)
+        mark = self.replacement_node.mark_log()
+        for node in old_nodes:
+            logger.debug("Stopping {}".format(node.name))
+            node.stop(gently=False)
+        self.replacement_node.watch_log_for_death(old_nodes, from_mark=mark)
 
         logger.debug("Verifying {} on {} with CL={} and LIMIT={}".format(table, self.replacement_node.address(), cl, limit))
         session = self.patient_exclusive_cql_connection(self.replacement_node)
