@@ -140,21 +140,17 @@ class TestMaterializedViews(Tester):
                 if attempts <= 0:
                     raise RuntimeError("View {}.{} build not finished after 50 seconds.".format(ks, view))
 
-    def _wait_for_view_build_start(self, session, ks, view, wait_minutes=2):
-        """Wait for the start of a MV build, ensuring that it has saved some progress"""
+    def _wait_for_view_build_start(self, ks, view, wait_minutes=2):
+        """Wait until the MV build has saved some progress, or is finished, on each running node"""
         start = time.time()
-        while True:
-            try:
-                query = "SELECT COUNT(*) FROM %s WHERE keyspace_name='%s' AND view_name='%s'" %\
-                        (self._build_progress_table(), ks, view)
-                result = list(session.execute(query))
-                assert 0 == result[0].count
-            except AssertionError:
-                break
-
-            elapsed = (time.time() - start) / 60
-            if elapsed > wait_minutes:
-                pytest.fail(reason="The MV build hasn't started in 2 minutes.")
+        for node in self.cluster.nodelist():
+            if node.is_running():
+                session = self.patient_exclusive_cql_connection(node)
+                query = "SELECT * FROM %s WHERE keyspace_name='{}' AND view_name='{}'".format(ks, view)
+                while not any(list(session.execute(query % table)) for table in (self._build_progress_table(), 'system.built_views')):
+                    if (time.time() - start) / 60 > wait_minutes:
+                        pytest.fail("The MV build hasn't started on {} in {} minutes.".format(node.name, wait_minutes))
+                    time.sleep(0.1)
 
     def _insert_data(self, session):
         # insert data
@@ -1126,7 +1122,7 @@ class TestMaterializedViews(Tester):
                          "WHERE v IS NOT NULL AND id IS NOT NULL PRIMARY KEY (v, id)"))
 
         logger.debug("Wait and ensure the MV build has started. Waiting up to 2 minutes.")
-        self._wait_for_view_build_start(session, 'ks', 't_by_v', wait_minutes=2)
+        self._wait_for_view_build_start('ks', 't_by_v', wait_minutes=2)
 
         logger.debug("Stop the cluster. Interrupt the MV build process.")
         self.cluster.stop()
@@ -1183,7 +1179,7 @@ class TestMaterializedViews(Tester):
                          "WHERE v IS NOT NULL AND id IS NOT NULL PRIMARY KEY (v, id)"))
 
         logger.debug("Wait and ensure the MV build has started. Waiting up to 2 minutes.")
-        self._wait_for_view_build_start(session, 'ks', 't_by_v', wait_minutes=2)
+        self._wait_for_view_build_start('ks', 't_by_v', wait_minutes=2)
 
         logger.debug("Drop the MV while it is still building")
         session.execute("DROP MATERIALIZED VIEW t_by_v")
@@ -1232,7 +1228,7 @@ class TestMaterializedViews(Tester):
                          "WHERE v IS NOT NULL AND id IS NOT NULL PRIMARY KEY (v, id)"))
 
         logger.debug("Wait and ensure the MV build has started. Waiting up to 2 minutes.")
-        self._wait_for_view_build_start(session, 'ks', 't_by_v', wait_minutes=2)
+        self._wait_for_view_build_start('ks', 't_by_v', wait_minutes=2)
 
         logger.debug("Stopping all running view build tasks with nodetool")
         for node in nodes:
@@ -1302,7 +1298,7 @@ class TestMaterializedViews(Tester):
                          "WHERE v IS NOT NULL AND id IS NOT NULL PRIMARY KEY (v, id)"))
 
         logger.debug("Wait and ensure the MV build has started. Waiting up to 2 minutes.")
-        self._wait_for_view_build_start(session, 'ks', 't_by_v', wait_minutes=2)
+        self._wait_for_view_build_start('ks', 't_by_v', wait_minutes=2)
 
         logger.debug("Stopping all running view build tasks with nodetool")
         for node in nodes:
