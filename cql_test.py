@@ -1043,6 +1043,8 @@ class TestCQLSlowQuery(CQLTester):
 
     @jira_ticket CASSANDRA-12403
     """
+    STABLE_CLUSTER_VERSION = "-Dcassandra.cluster_version_provider.min_stable_duration_ms=1000"
+
     def test_local_query(self):
         """
         Check that a query running locally on the coordinator is reported as slow:
@@ -1069,7 +1071,8 @@ class TestCQLSlowQuery(CQLTester):
         # iteration of non system queries, so that these queries take much longer to complete,
         # see ReadCommand.withStateTracking()
         cluster.populate(1).start(jvm_args=["-Dcassandra.monitoring_report_interval_ms=10",
-                                            "-Dcassandra.test.read_iteration_delay_ms=1"])
+                                            "-Dcassandra.test.read_iteration_delay_ms=1",
+                                            self.STABLE_CLUSTER_VERSION])
         node = cluster.nodelist()[0]
         session = self.patient_cql_connection(node)
 
@@ -1102,10 +1105,12 @@ class TestCQLSlowQuery(CQLTester):
         cluster.populate(2)
         node1, node2 = cluster.nodelist()
 
-        node1.start(wait_for_binary_proto=True, join_ring=False)  # ensure other node executes queries
+        node1.start(wait_for_binary_proto=True, join_ring=False,  # ensure other node executes queries
+                    jvm_args=[self.STABLE_CLUSTER_VERSION])
         node2.start(wait_for_binary_proto=True,
                     jvm_args=["-Dcassandra.monitoring_report_interval_ms=10",
-                              "-Dcassandra.test.read_iteration_delay_ms=2"])  # see above for explanation
+                              "-Dcassandra.test.read_iteration_delay_ms=2",  # see above for explanation
+                              self.STABLE_CLUSTER_VERSION])
 
         session = self.patient_exclusive_cql_connection(node1)
 
@@ -1161,12 +1166,11 @@ class TestCQLSlowQuery(CQLTester):
 
     @staticmethod
     def _assert_logs_slow_queries(node, session):
-        # This is the default value for cassandra.cluster_version_provider.min_stable_duration_ms
-        # which gives the time for the cluster to settle and have the correct view for upgrade
-        # state and min versions.
+        # This is longer than STABLE_CLUSTER_VERSION, which gives the time for the cluster to
+        # settle and have the correct view for upgrade state and min versions.
         # Before this view the ColumnFilter will work in backward compatibility mode and the
         # test will fail because it always logs SELECT * for all queries. (CNDB-16554)
-        time.sleep(60)
+        time.sleep(5)
         TestCQLSlowQuery._assert_logs_slow_queries_with_skinny_table(node, session)
         for asc in (True, False):
             TestCQLSlowQuery._assert_logs_slow_queries_with_wide_table(node, session, asc=asc)
