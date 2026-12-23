@@ -413,6 +413,19 @@ def set_jvm_options(nodes, *options):
         node.set_environment_variable('JVM_EXTRA_OPTS', ' '.join(o for o in (os.environ.get('JVM_EXTRA_OPTS', ''),) + options if o))
 
 
+def restart_dse_nodes_without_peer_tokens(cluster):
+    """
+    Restarts the DSE nodes that took another node for a member without tokens when the nodes started at once. Later gossip
+    doesn't bring such a node the tokens, and it sends the other node's reads and writes to the wrong replicas.
+    """
+    for node in cluster.nodelist():
+        if node.grep_log('is in state normal but it has no tokens'):
+            logger.info("Restarting {}, which started without the tokens of another node".format(node.name))
+            node.stop()
+            node.mark_log_for_errors()
+            node.start(wait_other_notice=True, wait_for_binary_proto=True)
+
+
 def set_dse_location(node, location):
     """
     Runs a converged core node from a DSE cluster on GossipingPropertyFileSnitch with DSE's data center and rack, when
