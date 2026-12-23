@@ -162,10 +162,10 @@ class TestMaterializedViews(Tester):
         self._settle_nodes()
 
     def _replay_batchlogs(self):
+        logger.debug("Replaying the batchlogs")
+        self.cluster.nodetool_together("replaybatchlog")
         for node in self.cluster.nodelist():
             if node.is_running():
-                logger.debug("Replaying batchlog on node {}".format(node.name))
-                node.nodetool("replaybatchlog")
                 # CASSANDRA-13069 - Ensure replayed mutations are removed from the batchlog
                 node_session = self.patient_exclusive_cql_connection(node)
                 result = list(node_session.execute("SELECT count(*) FROM system.batches;"))
