@@ -313,6 +313,13 @@ class TestSnitchConfigurationUpdate(Tester):
             "Cannot update data center or rack"
         )
 
+    def _keeps_location_of_metadata(self):
+        """
+        Whether a node whose configuration names another data center or rack starts with those of the cluster metadata.
+        Earlier versions, and converged core 6.0 in gossip mode, refuse to start it.
+        """
+        return self.cluster.version() >= LooseVersion('5.1') and not self.runs_gossip_mode()
+
     def check_endpoint_count(self, ks, table, nodes, rf):
         """
         Check a dummy key expecting it to have replication factor as the sum of rf on all dcs.
@@ -625,7 +632,7 @@ class TestSnitchConfigurationUpdate(Tester):
         logger.debug("Restarting node {} with rack2".format(node1.address()))
         mark = node1.mark_log()
 
-        if cluster.version() >= LooseVersion('5.1'):
+        if self._keeps_location_of_metadata():
             node1.start(wait_for_binary_proto=True)
             regex = re.compile(r"^UN(?:\s*)127\.0\.0(?:.*)\s(.*)$", re.IGNORECASE)
             out, err, _ = node1.nodetool("status")
@@ -774,7 +781,7 @@ class TestSnitchConfigurationUpdate(Tester):
             topo_file.write("rack=rack1" + os.linesep)
 
         mark = node.mark_log()
-        if self.cluster.version() >= LooseVersion('5.1'):
+        if self._keeps_location_of_metadata():
             node.start(wait_for_binary_proto=True)
             regex = re.compile(r"^Datacenter:\s?(.*)$", re.IGNORECASE)
             out, err, _ = node.nodetool("status")
