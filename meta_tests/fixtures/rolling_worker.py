@@ -16,7 +16,7 @@ def fixture_dtest_setup():
     return DTestSetup()
 
 
-def write_to_queue(tester, queue, verified, rewrite_probability, stop_writes):
+def write_to_queue(tester, queue, verified, rewrite_probability, stop_writes, traffic):
     signal.signal(signal.SIGTERM, lambda *_: None)
     queue.put(bytes(4 * 1024 * 1024))
     queue.close()
@@ -24,8 +24,8 @@ def write_to_queue(tester, queue, verified, rewrite_probability, stop_writes):
     queue.join_thread()
 
 
-def write_last_row(tester, queue, verified, rewrite_probability, stop_writes):
-    queue.put(('key', 'expected'))
+def write_last_row(tester, queue, verified, rewrite_probability, stop_writes, traffic):
+    queue.put(('key', 'expected', None))
     assert stop_writes.wait(10)
     queue.put(None)
 

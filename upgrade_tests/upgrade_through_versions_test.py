@@ -12,12 +12,13 @@ import time
 import uuid
 
 from collections import defaultdict, namedtuple
-from multiprocessing import Event, Process, Queue
+from multiprocessing import Array, Event, Process, Queue, Value
 from multiprocessing.connection import wait
 from queue import Empty, Full
 
 from cassandra import ConsistencyLevel, WriteTimeout, DriverException, OperationTimedOut, Unavailable
 from cassandra.concurrent import execute_concurrent
+from cassandra.policies import ConstantReconnectionPolicy
 from cassandra.query import SimpleStatement
 
 from dtest import Tester, needs_cms_initialize
@@ -40,8 +41,67 @@ logger = logging.getLogger(__name__)
 
 CC_FAMILIES = (CC4, CC5, HCD_1, HCD_2)
 
+# how many writes, and verified reads of rows written since the last step, each coordinator completes in each state of a
+# rolling upgrade, the last one included
+OPERATIONS_IN_EACH_STATE = 1000
+# how many rows the writes are ahead of the reads: those written while a node restarts are read once it is back, as many
+# by each of three coordinators as they read of the rows written after that
+UNVERIFIED_ROWS = 3000
 
-def data_writer(tester, to_verify_queue, verification_done_queue, rewrite_probability=0, stop_writes=None):
+
+class RollingTraffic(object):
+    """
+    Counts the writes of data_writer and the reads of data_checker by coordinator, across their processes.
+    """
+    def __init__(self, nodes):
+        self.coordinators = [node.address() for node in nodes]
+        self.writes = Array('L', len(nodes), lock=False)
+        self.reads = Array('L', len(nodes), lock=False)
+        self.step = Value('L', 0, lock=False)
+
+    def count_write(self, result):
+        self.writes[self.coordinators.index(result.response_future.coordinator_host.address)] += 1
+
+    def count_read(self, result, step):
+        """Counts a verified read of a row written in `step`, if that is the current one."""
+        if step == self.step.value:
+            self.reads[self.coordinators.index(result.response_future.coordinator_host.address)] += 1
+
+    def wait_for_requests(self, tester, operations=OPERATIONS_IN_EACH_STATE, timeout=60, minimum=100):
+        """
+        Waits until each node has coordinated `operations` writes, and `operations` reads that returned the value
+        written, of rows written since this call: until then the driver may not use every node, and a node that read or
+        wrote wrong would not be found. On a slow host the wait ends after `timeout` with at least `minimum` of each.
+        """
+        self.step.value += 1
+        writes, reads = list(self.writes), list(self.reads)
+        start = time.time()
+        while True:
+            tester._check_on_subprocs(tester.fixture_dtest_setup.subprocs)
+            done = {node: (w - w0, r - r0) for node, w, w0, r, r0 in zip(self.coordinators, self.writes, writes, self.reads, reads)}
+            fewest = min(min(counts) for counts in done.values())
+            if fewest >= operations:
+                break
+            if time.time() - start > timeout:
+                assert fewest >= minimum, 'writes and verified reads by coordinator after {} s: {}'.format(timeout, done)
+                break
+            time.sleep(0.1)
+        logger.info('Writes and verified reads by coordinator in {:.1f} s: {}'.format(time.time() - start, done))
+
+
+def rolling_session(tester):
+    """
+    A session of data_writer or data_checker, which soon uses a node again after its restart: it retries the connection
+    every second, and its driver's few threads don't wait for schema agreement, which nodes in two compatibility modes can
+    take a minute to reach.
+    """
+    session = tester.patient_cql_connection(tester.node1, keyspace="upgrade", protocol_version=tester.protocol_version)
+    session.cluster.max_schema_agreement_wait = 0
+    session.cluster.reconnection_policy = ConstantReconnectionPolicy(1, max_attempts=None)
+    return session
+
+
+def data_writer(tester, to_verify_queue, verification_done_queue, rewrite_probability=0, stop_writes=None, traffic=None):
     """
     Process for writing/rewriting data continuously.
 
@@ -52,7 +112,7 @@ def data_writer(tester, to_verify_queue, verification_done_queue, rewrite_probab
     Intended to be run using multiprocessing.
     """
     # 'tester' is a cloned object so we shouldn't be inappropriately sharing anything with another process
-    session = tester.patient_cql_connection(tester.node1, keyspace="upgrade", protocol_version=tester.protocol_version)
+    session = rolling_session(tester)
 
     running = True
 
@@ -92,11 +152,14 @@ def data_writer(tester, to_verify_queue, verification_done_queue, rewrite_probab
                 val = uuid.uuid4()
                 retried = (key, val)
 
-            session.execute(prepared, (val, key))
+            step = traffic.step.value if traffic else None
+            result = session.execute(prepared, (val, key))
             retried = None
             timeout_retries = 0
+            if traffic:
+                traffic.count_write(result)
 
-            to_verify_queue.put((key, val,))
+            to_verify_queue.put((key, val, step))
         except (OperationTimedOut, Unavailable):
             # a node that just started can take requests before it has marked its peers up
             if timeout_retries > 2:
@@ -142,7 +205,7 @@ def log_wrong_read(tester, key, expected_val, result, rows):
             logger.error("{} at {}: read failed".format(node.name, cl_name), exc_info=True)
 
 
-def data_checker(tester, to_verify_queue, verification_done_queue):
+def data_checker(tester, to_verify_queue, verification_done_queue, traffic=None):
     """
     Process for checking data continuously.
 
@@ -155,7 +218,7 @@ def data_checker(tester, to_verify_queue, verification_done_queue):
     # The writer may already have stopped reading optional rewrite candidates when the checker exits.
     verification_done_queue.cancel_join_thread()
     # 'tester' is a cloned object so we shouldn't be inappropriately sharing anything with another process
-    session = tester.patient_cql_connection(tester.node1, keyspace="upgrade", protocol_version=tester.protocol_version)
+    session = rolling_session(tester)
 
     running = True
 
@@ -183,8 +246,8 @@ def data_checker(tester, to_verify_queue, verification_done_queue):
             row = retried or to_verify_queue.get_nowait()
             if row is None:
                 break
-            key, expected_val = row
-            retried = (key, expected_val)
+            key, expected_val, step = row
+            retried = row
 
             result = session.execute(prepared, (key,), timeout=30)
             rows = list(result)
@@ -231,6 +294,8 @@ def data_checker(tester, to_verify_queue, verification_done_queue):
                 logger.error("Failed to put into verification_done_queue", exc_info=True)
 
         assert expected_val == actual_val, "Data did not match expected value!"
+        if traffic:
+            traffic.count_read(result, step)
 
     shutdown_gently()
 
@@ -565,17 +630,17 @@ class TestUpgrade(Tester):
         if rolling:
             # start up processes to write and verify data
             stop_writes = Event()
-            write_proc, verify_proc, verification_queue = self._start_continuous_write_and_verify(stop_writes, wait_for_rowcount=5000)
+            traffic = RollingTraffic(cluster.nodelist())
+            write_proc, verify_proc, verification_queue = self._start_continuous_write_and_verify(stop_writes, wait_for_rowcount=UNVERIFIED_ROWS,
+                                                                                                  traffic=traffic)
 
             # upgrade through versions
             for version_meta in self.test_version_metas[1:]:
 
                 for num, node in enumerate(self.cluster.nodelist()):
-                    # sleep (sigh) because driver needs extra time to keep up with topo and make quorum possible
-                    # this is ok, because a real world upgrade would proceed much slower than this programmatic one
-                    # additionally this should provide more time for timeouts and other issues to crop up as well, which we could
-                    # possibly "speed past" in an overly fast upgrade test
-                    time.sleep(60)
+                    # the driver needs extra time to keep up with topo and make quorum possible, and issues of the mixed
+                    # versions need traffic through every node to crop up
+                    traffic.wait_for_requests(self)
 
                     self.upgrade_to_version(version_meta, partial=True, nodes=(node,), internode_ssl=internode_ssl)
 
@@ -587,7 +652,8 @@ class TestUpgrade(Tester):
                 self.install_nodetool_legacy_parsing()
                 self.fixture_dtest_setup.reinitialize_cluster_for_different_version()
                 self._set_upgrade_options(self.cluster, version_meta)
-            self._leave_compatibility_mode(rolling=True)
+            self._leave_compatibility_mode(rolling=True, traffic=traffic)
+            traffic.wait_for_requests(self)
 
             finish_rolling_writes(self, stop_writes, write_proc, verify_proc, verification_queue)
         # not a rolling upgrade, do everything in parallel:
@@ -707,7 +773,7 @@ class TestUpgrade(Tester):
     def _set_upgrade_options(self, node_or_cluster, version_meta):
         node_or_cluster.set_configuration_options(upgrade_options(self.test_version_metas[0], version_meta))
 
-    def _leave_compatibility_mode(self, rolling):
+    def _leave_compatibility_mode(self, rolling, traffic=None):
         """
         Once every node runs converged core 5.0 or 6.0 in the storage_compatibility_mode of the upgrade path, restarts the
         nodes in UPGRADING and then in NONE, as that path ends, a node at a time if `rolling`. From DSE, the hints files
@@ -723,7 +789,7 @@ class TestUpgrade(Tester):
             self.cluster.set_configuration_options({'storage_compatibility_mode': mode})
             for group in ([[node] for node in nodes] if rolling else [nodes]):
                 if rolling:
-                    time.sleep(60)
+                    traffic.wait_for_requests(self)
                 restart_in_mode(group, mode, dse_mode)
                 if dse_mode and is_converged_core_6_0(self.test_version_metas[-1]):
                     wait_for_one_schema_version(self.cluster)
@@ -830,7 +896,7 @@ class TestUpgrade(Tester):
         else:
             raise RuntimeError("Ran out of time waiting for queue size ({}) to be '{}' to {}. Aborting.".format(qsize, opfunc.__name__, required_len))
 
-    def _start_continuous_write_and_verify(self, stop_writes, wait_for_rowcount=0, max_wait_s=600):
+    def _start_continuous_write_and_verify(self, stop_writes, wait_for_rowcount=0, max_wait_s=600, traffic=None):
         """
         Starts a writer process, a verifier process, a queue to track writes,
         and a queue to track successful verifications (which are rewrite candidates).
@@ -840,11 +906,11 @@ class TestUpgrade(Tester):
         Returns the writer process, verifier process, and the to_verify_queue.
         """
         # queue of writes to be verified
-        to_verify_queue = Queue(10000)
+        to_verify_queue = Queue(UNVERIFIED_ROWS)
         # queue of verified writes, which are update candidates
         verification_done_queue = Queue(maxsize=500)
 
-        writer = Process(name="data_writer", target=data_writer, args=(self, to_verify_queue, verification_done_queue, 25, stop_writes))
+        writer = Process(name="data_writer", target=data_writer, args=(self, to_verify_queue, verification_done_queue, 25, stop_writes, traffic))
         # daemon subprocesses are killed automagically when the parent process exits
         writer.daemon = True
         self.fixture_dtest_setup.subprocs.append(writer)
@@ -853,7 +919,7 @@ class TestUpgrade(Tester):
         if wait_for_rowcount > 0:
             self._wait_until_queue_condition('rows written (but not verified)', to_verify_queue, operator.ge, wait_for_rowcount, max_wait_s=max_wait_s)
 
-        verifier = Process(name="data_checker", target=data_checker, args=(self, to_verify_queue, verification_done_queue))
+        verifier = Process(name="data_checker", target=data_checker, args=(self, to_verify_queue, verification_done_queue, traffic))
         # daemon subprocesses are killed automagically when the parent process exits
         verifier.daemon = True
         self.fixture_dtest_setup.subprocs.append(verifier)

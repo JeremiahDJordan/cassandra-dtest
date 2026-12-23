@@ -35,7 +35,7 @@ from .dse_procedure import (DSE_6_9_STALE_VERSION_HINT_ERROR, DSE_JVM_OPTIONS, D
 from .upgrade_manifest import (build_downgrade_pairs,
                                CASSANDRA_6_0, CC4, CC5, DSE_5_1, DSE_6_8, DSE_6_9, DSE_FAMILIES, HCD_1, HCD_2, dse_mode_path,
                                get_cluster_class, upgrade_options)
-from .upgrade_through_versions_test import (data_writer, data_checker, finish_rolling_writes,
+from .upgrade_through_versions_test import (UNVERIFIED_ROWS, RollingTraffic, data_writer, data_checker, finish_rolling_writes,
                                             counter_incrementer, counter_checker)
 
 logger = logging.getLogger(__name__)
@@ -255,12 +255,14 @@ class TestDowngrade(Tester):
 
         if rolling:
             stop_writes = Event()
-            write_proc, verify_proc, verification_queue = self._start_continuous_write_and_verify(stop_writes, wait_for_rowcount=5000)
+            traffic = RollingTraffic(cluster.nodelist())
+            write_proc, verify_proc, verification_queue = self._start_continuous_write_and_verify(stop_writes, wait_for_rowcount=UNVERIFIED_ROWS,
+                                                                                                  traffic=traffic)
 
             # downgrade one node at a time
             target_meta = self.test_version_metas[1]
             for num, node in enumerate(self.cluster.nodelist()):
-                time.sleep(60)
+                traffic.wait_for_requests(self)
 
                 self.downgrade_to_version(target_meta, partial=True, nodes=(node,), internode_ssl=internode_ssl)
 
@@ -276,6 +278,7 @@ class TestDowngrade(Tester):
                 restart_after_last_rollback(self.cluster, self.cluster.nodelist())
                 self._check_on_subprocs(self.fixture_dtest_setup.subprocs)
 
+            traffic.wait_for_requests(self)
             finish_rolling_writes(self, stop_writes, write_proc, verify_proc, verification_queue)
         else:
             # parallel downgrade
@@ -505,11 +508,11 @@ class TestDowngrade(Tester):
         else:
             raise RuntimeError("Ran out of time waiting for queue size ({}) to be '{}' to {}. Aborting.".format(qsize, opfunc.__name__, required_len))
 
-    def _start_continuous_write_and_verify(self, stop_writes, wait_for_rowcount=0, max_wait_s=600):
-        to_verify_queue = Queue(10000)
+    def _start_continuous_write_and_verify(self, stop_writes, wait_for_rowcount=0, max_wait_s=600, traffic=None):
+        to_verify_queue = Queue(UNVERIFIED_ROWS)
         verification_done_queue = Queue(maxsize=500)
 
-        writer = Process(name="data_writer", target=data_writer, args=(self, to_verify_queue, verification_done_queue, 25, stop_writes))
+        writer = Process(name="data_writer", target=data_writer, args=(self, to_verify_queue, verification_done_queue, 25, stop_writes, traffic))
         writer.daemon = True
         self.fixture_dtest_setup.subprocs.append(writer)
         writer.start()
@@ -517,7 +520,7 @@ class TestDowngrade(Tester):
         if wait_for_rowcount > 0:
             self._wait_until_queue_condition('rows written (but not verified)', to_verify_queue, operator.ge, wait_for_rowcount, max_wait_s=max_wait_s)
 
-        verifier = Process(name="data_checker", target=data_checker, args=(self, to_verify_queue, verification_done_queue))
+        verifier = Process(name="data_checker", target=data_checker, args=(self, to_verify_queue, verification_done_queue, traffic))
         verifier.daemon = True
         self.fixture_dtest_setup.subprocs.append(verifier)
         verifier.start()
