@@ -36,6 +36,8 @@ def byteman_validate(node, script, verbose=False, opts=None):
     jars = [
         glob.glob(os.path.join(cdir, 'build', 'lib', 'jars', 'byteman-[0-9]*.jar'))[0],
         os.path.join(cdir, 'build', '*'),
+        # methods of the checked classes can use classes of the libraries
+        os.path.join(cdir, 'build', 'lib', 'jars', '*'),
     ]
 
     pattern = re.compile(r'accord-core-[0-9]+(\.[0-9]+)+(-(alpha|beta|rc)[0-9]+)?(-SNAPSHOT)?\.jar$')
